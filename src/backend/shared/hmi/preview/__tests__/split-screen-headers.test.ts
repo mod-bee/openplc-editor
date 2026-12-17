@@ -54,6 +54,33 @@ describe('splitScreenHeaders', () => {
     )
   })
 
+  it("keeps one screen's header unchanged when another screen's new element adds a macro guard", () => {
+    const guarded = (names: string[], body: string): string =>
+      [
+        '#pragma once',
+        ...names.flatMap((n) => [`#pragma push_macro("${n}")`, `#undef ${n}`]),
+        'namespace hmi {',
+        body,
+        '}  // namespace hmi',
+        '',
+        '#ifndef STRUCPP_GENERATED_TU',
+        ...names.map((n) => `#pragma pop_macro("${n}")`),
+        '#endif',
+        '',
+      ].join('\n')
+    const body = HEADER.split('\n').slice(2, -2).join('\n')
+    const before = { ...files, 'hmi_unit.hpp': guarded(['A', 'B'], body) }
+    const after = {
+      ...files,
+      'hmi_unit.hpp': guarded(['A', 'B', 'C'], body.replace('    HMIBUTTON B;', '    HMIBUTTON B;\n    HMILABEL C;')),
+    }
+    const main = splitScreenHeaders(after, screens)[screenHeaderName('MAIN')]
+    expect(main).toBe(splitScreenHeaders(before, screens)[screenHeaderName('MAIN')])
+    expect(main).toContain('#pragma push_macro("A")')
+    expect(main).not.toContain('"C"')
+    expect(splitScreenHeaders(after, screens)[screenHeaderName('OTHER')]).toContain('#pragma push_macro("C")')
+  })
+
   it('leaves the files whole when a screen class is not found exactly once', () => {
     expect(splitScreenHeaders(files, { ...screens, Missing: [] })).toEqual(files)
     const twice = { ...files, 'hmi_unit.hpp': `${HEADER}\nclass MAIN : public HMISCREEN {\n};\n` }

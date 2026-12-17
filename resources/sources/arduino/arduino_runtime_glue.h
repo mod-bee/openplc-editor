@@ -28,10 +28,8 @@
 
 #include <stdint.h>
 #include <stddef.h>
-#include "rtos_config.h"
-#if OPENPLC_RTOS
 #include <stdbool.h>
-#endif
+#include "rtos_config.h"
 
 #ifdef __cplusplus
 extern "C" {

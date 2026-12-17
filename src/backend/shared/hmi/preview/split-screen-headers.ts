@@ -3,6 +3,8 @@
  * of one screen recompiles that screen and the glue only. A header whose screen classes cannot be found is left whole.
  */
 
+import { loadStrucpp } from '../../library/strucpp-runtime'
+
 /** The unit header STruC++ writes, which declares every screen. */
 const UNIT_HEADER = 'hmi_unit.hpp'
 const INCLUDE = `#include "${UNIT_HEADER}"`
@@ -20,6 +22,16 @@ function classSpan(header: string, screenClass: string): { start: number; end: n
   const close = header.indexOf(CLASS_END, start)
   if (close < 0 || header.slice(start + 1, close).includes('\nclass ')) return null
   return { start, end: close + CLASS_END.length - 1 }
+}
+
+/** A screen's copy with macro guards for its own names only, so another screen's new member leaves it unchanged. */
+function reguard(text: string): string {
+  try {
+    const recompute = loadStrucpp().reguardLibraryHeader
+    return typeof recompute === 'function' ? recompute(text) : text
+  } catch {
+    return text
+  }
 }
 
 /**
@@ -49,6 +61,7 @@ export function splitScreenHeaders(
       at = span.end
     }
     text += header.slice(at)
+    text = reguard(text)
     const screenHeader = screenHeaderName(name.toUpperCase())
     out[screenHeader] = text
     for (const file of screens[name]) {

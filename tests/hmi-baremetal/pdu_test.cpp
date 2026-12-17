@@ -69,6 +69,11 @@ extern "C" uint8_t openplc_debug_set(uint8_t, uint16_t, uint8_t, const uint8_t *
 uint8_t runtime_get_plc_state(void) { return 0; }
 uint8_t runtime_get_switch_position(void) { return 0; }
 uint8_t runtime_request_plc_state(uint8_t) { return 0; }
+void runtime_get_fault(runtime_fault_t *out) { memset(out, 0, sizeof *out); }
+uint8_t runtime_retain_status(uint32_t *bytes) { *bytes = 0; return 0; }
+uint8_t runtime_request_cold_restart(void) { return 0; }
+extern "C" uint8_t openplc_debug_read_text(uint8_t, uint16_t, uint16_t, uint16_t, uint8_t *, uint16_t,
+                                           openplc_text_chunk_t *) { return 0; }
 uint8_t hardwareProgrammingLocked(void) { return 0; }
 void hardwarePromptUnlock(void) {}
 void hardwareRebootToBootloader(void) {}
