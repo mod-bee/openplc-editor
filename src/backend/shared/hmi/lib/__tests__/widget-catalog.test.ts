@@ -297,6 +297,27 @@ FUNCTION_BLOCK Helper VAR_INPUT X : INT; END_VAR END_FUNCTION_BLOCK`,
     expect(both.widgets.has('HELPER')).toBe(false)
   })
 
+  it('lists an inherited input once when a manifest repeats its base, and keeps a redeclared one', () => {
+    const v = (name: string) => ({ name, type: 'BOOL' })
+    const odd = buildWidgetCatalog([
+      archive('m', [
+        fb('HMIELEMENT', { isAbstract: true, inputs: [v('VISIBLE')] }),
+        fb('BOX', { extends: 'HMIELEMENT', inputs: [v('VISIBLE'), v('GAP')] }),
+        fb('OWNONLY', { extends: 'BOX', inputs: [v('GAP'), v('BLINK')] }),
+      ]),
+    ])
+    expect(widget(odd.widgets, 'BOX').properties.map((p) => [p.name, p.declaredBy])).toEqual([
+      ['VISIBLE', 'HMIELEMENT'],
+      ['GAP', 'BOX'],
+    ])
+    expect(widget(odd.widgets, 'OWNONLY').properties.map((p) => [p.name, p.declaredBy])).toEqual([
+      ['VISIBLE', 'HMIELEMENT'],
+      ['GAP', 'BOX'],
+      ['GAP', 'OWNONLY'],
+      ['BLINK', 'OWNONLY'],
+    ])
+  })
+
   it('leaves out blocks whose base is missing or circular, and abstract ones', () => {
     const odd = buildWidgetCatalog([
       archive('m', [

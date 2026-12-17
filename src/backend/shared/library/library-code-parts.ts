@@ -5,6 +5,8 @@
  */
 import type { StlibArchive } from 'strucpp'
 
+import { loadStrucpp } from './strucpp-runtime'
+
 /** C++ bytes of library code a part aims at: a few seconds of compile time on a fast machine. */
 export const LIBRARY_PART_BYTES = 96 * 1024
 
@@ -148,5 +150,7 @@ export function libraryHeaderForChunks(header: string, archive: StlibArchive, na
     section = section.replace(text, '\n')
   }
   section = section.replace(/\n{3,}/g, '\n\n')
-  return `${header.slice(0, start)}${section}${header.slice(end + 1)}`
+  const cut = `${header.slice(0, start)}${section}${header.slice(end + 1)}`
+  const reguard = loadStrucpp().reguardLibraryHeader
+  return typeof reguard === 'function' ? reguard(cut) : cut
 }

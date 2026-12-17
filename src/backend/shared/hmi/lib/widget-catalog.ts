@@ -128,13 +128,27 @@ function propertyOf(
   return property
 }
 
+/**
+ * A block's own variables. A manifest may list a block's inherited variables before its own (the fork's compiler
+ * flattens blocks of one library): when it holds every variable of its base, the base's are dropped.
+ */
+function ownVars(own: readonly ManifestVar[], base: readonly ManifestVar[] | undefined): readonly ManifestVar[] {
+  if (base === undefined || base.length === 0) return own
+  const names = new Set(own.map((v) => v.name.toUpperCase()))
+  if (!base.every((v) => names.has(v.name.toUpperCase()))) return own
+  const inherited = new Set(base.map((v) => v.name.toUpperCase()))
+  return own.filter((v) => !inherited.has(v.name.toUpperCase()))
+}
+
 function widgetOf(
   located: Located,
   chain: readonly Located[],
   types: ReadonlyMap<string, LibraryTypeEntry>,
 ): HmiWidgetInfo {
-  const inputs = chain.flatMap((c) => c.fb.inputs.map((v) => ({ v, by: written(c.fb) })))
-  const outputs = chain.flatMap((c) => c.fb.outputs)
+  const inputs = chain.flatMap((c, i) =>
+    ownVars(c.fb.inputs, chain[i - 1]?.fb.inputs).map((v) => ({ v, by: written(c.fb) })),
+  )
+  const outputs = chain.flatMap((c, i) => ownVars(c.fb.outputs, chain[i - 1]?.fb.outputs))
   const marked = [
     ...inputs.map((i) => ({ v: i.v, direction: 'input' as const })),
     ...outputs.map((v) => ({ v, direction: 'output' as const })),

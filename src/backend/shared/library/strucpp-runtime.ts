@@ -50,6 +50,8 @@
  *     each HMI screen reads and writes).
  *   - `functionBlockLineage` — a block's EXTENDS chain across
  *     library archives (the HMI widget catalogue).
+ *   - `reguardLibraryHeader` — the macro guard of a libraries header cut
+ *     down to some chunks, for the names it still declares.
  *
  * Every entry pulls its signature through `typeof import('strucpp')[k]`
  * so adding a parameter on the strucpp side surfaces as a compile
@@ -68,6 +70,8 @@ export interface StrucppRuntime {
   parse: (typeof import('strucpp'))['parse']
   walkAST: (typeof import('strucpp'))['walkAST']
   functionBlockLineage: (typeof import('strucpp'))['functionBlockLineage']
+  /** Absent from a compiler older than per-part macro guards; a cut header then keeps the whole guard. */
+  reguardLibraryHeader?: (typeof import('strucpp'))['reguardLibraryHeader']
 }
 
 let cached: StrucppRuntime | null = null
