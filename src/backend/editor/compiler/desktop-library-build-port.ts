@@ -27,7 +27,11 @@ import {
   transpileToSt as runJsonTranspiler,
 } from '@root/backend/shared/transpilers/st-transpiler'
 import type { TranspileToStArgs, TranspileToStResult } from '@root/middleware/shared/ports/compiler-platform-port'
-import type { LibraryBuildPort, LibraryVerifyTarget } from '@root/middleware/shared/ports/library-build-port'
+import type {
+  HmiLibraryObjectsPort,
+  LibraryBuildPort,
+  LibraryVerifyTarget,
+} from '@root/middleware/shared/ports/library-build-port'
 
 import type { EnabledArchives, LibraryRef } from '../../../middleware/shared/ports/library-types'
 
@@ -61,6 +65,8 @@ export interface DesktopLibraryBuildPortDeps {
 
   /** The board `runVerificationCompile` would use for `target` now. */
   resolveVerifyBoard(target: LibraryVerifyTarget): Promise<string>
+  /** The process's WebAssembly toolchain and HMI files, to embed a widget library's compiled objects. */
+  hmiLibraryObjects?: HmiLibraryObjectsPort
 }
 
 export function createDesktopLibraryBuildPort(deps: DesktopLibraryBuildPortDeps): LibraryBuildPort {
@@ -72,6 +78,7 @@ export function createDesktopLibraryBuildPort(deps: DesktopLibraryBuildPortDeps)
       return Promise.resolve(createHash('md5').update(input).digest('hex'))
     },
 
+    ...(deps.hmiLibraryObjects ? { hmiLibraryObjects: deps.hmiLibraryObjects } : {}),
     transpileToSt(
       args: TranspileToStArgs,
       log: (message: string, level: 'info' | 'warning' | 'error') => void,

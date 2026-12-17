@@ -6,7 +6,7 @@
  */
 
 import type { SystemLibrary } from '../../middleware/shared/ports/library-types'
-import type { DebugTreeNode, PLCPou, PLCVariable } from '../../middleware/shared/ports/types'
+import type { DebugEnumMember, DebugTreeNode, PLCPou, PLCVariable } from '../../middleware/shared/ports/types'
 import type { DebugVariableEntry } from './debug-parser'
 import type { DebugNodeVisitor, TraversalContext } from './debug-tree-traversal'
 import { traverseVariable } from './debug-tree-traversal'
@@ -65,8 +65,7 @@ class DebugTreeNodeVisitor implements DebugNodeVisitor<DebugTreeNode> {
     compositeKey: string,
     typeName: string,
     debugIndex: number | undefined,
-    enumValues?: string[],
-    enumCodes?: number[],
+    enumValues?: DebugEnumMember[],
   ): DebugTreeNode {
     return {
       name,
@@ -76,7 +75,6 @@ class DebugTreeNodeVisitor implements DebugNodeVisitor<DebugTreeNode> {
       isComplex: false,
       debugIndex,
       ...(enumValues ? { enumValues } : {}),
-      ...(enumCodes ? { enumCodes } : {}),
     }
   }
 

@@ -2,19 +2,23 @@ import { useEffect, useState } from 'react'
 
 import { projectCapabilities } from '../../../../middleware/shared/ports/types'
 import { useCapabilities, useProject } from '../../../../middleware/shared/providers'
+import { canHostModbusMaster } from '../../../../middleware/shared/utils/modbus-master-profile'
 import { FolderIcon } from '../../../assets/icons/interface/Folder'
 import { useCanReadBoardTaskStats } from '../../../hooks/use-board-task-stats'
 import { useIsEditingLocked } from '../../../hooks/use-editing-lock'
+import { useModbusMasterProfile } from '../../../hooks/use-modbus-master-profile'
 import { useTargetCapabilities } from '../../../hooks/use-target-capabilities'
 import { useOpenPLCStore } from '../../../store'
 import type { TabsProps } from '../../../store/slices/tabs'
 import {
   BUILD_SETTINGS_TAB_NAME,
   CreateEditorObjectFromTab,
+  HMI_SETTINGS_TAB_NAME,
   LIBRARY_MANIFEST_TAB_NAME,
 } from '../../../store/slices/tabs/utils'
 import { isUserManagementCapableRuntime } from '../../../utils/device'
 import { isNativeScreenAvailable } from '../../../utils/native-screens'
+import { targetScreenFor } from '../../../utils/target-screen'
 import { useToast } from '../../_features/[app]/toast/use-toast'
 import { CreatePLCElement } from '../../_features/[workspace]/create-element'
 import {
@@ -46,17 +50,19 @@ function validateProjectName(value: string): string | null {
 
 const Project = () => {
   const capabilities = useCapabilities()
+  const targetScreen = targetScreenFor(capabilities)
   const projectPort = useProject()
   const { toast } = useToast()
   const {
     project: {
-      data: { pous, dataTypes, globalVariableLists, configurations, servers, remoteDevices },
+      data: { pous, dataTypes, globalVariableLists, configurations, servers, remoteDevices, hmi },
       meta: { name, type: projectType, path: projectPath },
     },
     projectActions: { updateMetaName },
     tabsActions: { updateTabs },
     editorActions: { setEditor, addModel, getEditorFromEditors, removeModel },
     workspaceActions: { setSelectedProjectTreeLeaf },
+    hmiActions: { openSettings: openHmiSettings },
     searchQuery,
   } = useOpenPLCStore()
 
@@ -88,12 +94,10 @@ const Project = () => {
   // affordances that don't apply to a `.stlib` build.
   const projectCaps = projectCapabilities({ type: projectType })
 
-  // Remote devices are also gated on the TARGET, not just the project type:
-  // a board that hosts neither Modbus remote I/O nor EtherCAT cannot drive
-  // them at all (the v3 build ships a single `program.st` and no remote-I/O
-  // config), and the variable-location dropdown already hides their points
-  // behind this exact predicate.
-  const canHostRemoteIo = targetCaps.modbusTcpRemote || targetCaps.ethercat
+  // Remote devices are also gated on the TARGET, not just the project type: a board that can be neither a Modbus
+  // master nor an EtherCAT master cannot drive them, and the variable-location dropdown hides their points likewise.
+  const masterProfile = useModbusMasterProfile()
+  const canHostRemoteIo = canHostModbusMaster(masterProfile) || targetCaps.ethercat
 
   // Get VPP vendor screens from the currently selected board
   const deviceBoard = useOpenPLCStore((s) => s.deviceDefinitions.configuration.deviceBoard)
@@ -469,7 +473,7 @@ const Project = () => {
           {/* Project Device tree branch — hidden for libraries. */}
           {projectCaps.hasDevices && (
             <ProjectTreeBranch branchTarget='device'>
-              {capabilities.hasLocalSerialPorts && (
+              {(targetScreen === 'board-settings' || targetScreen === 'target-settings') && (
                 <ProjectTreeLeaf
                   key='Configuration'
                   leafLang='devConfig'
@@ -484,7 +488,7 @@ const Project = () => {
                   }
                 />
               )}
-              {capabilities.hasOrchestratorDevices && (
+              {targetScreen === 'edge-devices' && (
                 <ProjectTreeLeaf
                   leafLang='devOrchestrators'
                   leafType='device'
@@ -569,6 +573,51 @@ const Project = () => {
                     }
                   />
                 ))}
+            </ProjectTreeBranch>
+          )}
+
+          {(projectCaps.hasHmi || projectCaps.hasHmiWidgets) && hmi && (
+            <ProjectTreeBranch branchTarget='hmi'>
+              {projectCaps.hasHmi && (
+                <ProjectTreeLeaf
+                  leafLang='hmiSettings'
+                  leafType='hmi-settings'
+                  label={HMI_SETTINGS_TAB_NAME}
+                  onClick={() => openHmiSettings()}
+                />
+              )}
+              {(projectCaps.hasHmi ? hmi.screens : []).map((screen) => (
+                <ProjectTreeLeaf
+                  key={`screen-${screen.name}`}
+                  leafLang='hmiScreen'
+                  leafType='hmi-screen'
+                  label={screen.name}
+                  highlightQuery={searchQuery}
+                  onClick={() =>
+                    handleCreateTab({
+                      name: screen.name,
+                      path: `/hmi/${screen.name}`,
+                      elementType: { type: 'hmi-screen' },
+                    })
+                  }
+                />
+              ))}
+              {hmi.widgets.map((widget) => (
+                <ProjectTreeLeaf
+                  key={`widget-${widget.name}`}
+                  leafLang='hmiWidget'
+                  leafType='hmi-widget'
+                  label={widget.name}
+                  highlightQuery={searchQuery}
+                  onClick={() =>
+                    handleCreateTab({
+                      name: widget.name,
+                      path: `/hmi/widgets/${widget.name}`,
+                      elementType: { type: 'hmi-widget' },
+                    })
+                  }
+                />
+              ))}
             </ProjectTreeBranch>
           )}
 

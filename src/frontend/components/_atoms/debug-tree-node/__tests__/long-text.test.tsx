@@ -6,7 +6,7 @@ import { TreeNode } from '..'
 
 const TEXT = 'a'.repeat(126) + 'b'.repeat(174)
 
-/** `runtimeLength`: what FC 0x4F reported, as the poller stores it. */
+/** `runtimeLength`: what FC 0x65 reported, as the poller stores it. */
 const renderNode = (value: string, type = 'STRING(320)', runtimeLength?: number) => {
   const store = createTestStore()
   if (runtimeLength !== undefined) {

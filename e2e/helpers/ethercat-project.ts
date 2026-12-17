@@ -130,17 +130,31 @@ export async function launch(
     args: [join(__dirname, '..', '..', 'release', 'app', 'dist', 'main', 'main.js'), `--user-data-dir=${userData}`],
     env: { ...process.env, NODE_ENV: 'production', ...env },
   })
-  // The app opens a splash window first; pick the real one by URL.
+  // The app opens a splash window first and closes it once startup succeeds (the main window can be visible before
+  // that). A startup failure keeps the splash up with the reason in its `error` query: fail with it at once.
   const deadline = Date.now() + 60000
   while (Date.now() < deadline) {
-    for (const w of app.windows()) {
-      try {
-        if (w.url().includes('index.html')) {
-          await w.waitForLoadState('domcontentloaded')
-          return { app, page: w }
+    const windows = await app
+      .evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => ({ url: w.webContents.getURL() })))
+      .catch(() => [])
+    const startupError = windows
+      .map((w) => (w.url.includes('splash') ? new URL(w.url).searchParams.get('error') : null))
+      .find((error) => error)
+    if (startupError) {
+      app.process().kill('SIGKILL')
+      throw new Error(`The editor could not start: ${startupError}`)
+    }
+    const started = windows.some((w) => w.url.includes('index.html')) && !windows.some((w) => w.url.includes('splash'))
+    if (started) {
+      for (const w of app.windows()) {
+        try {
+          if (w.url().includes('index.html')) {
+            await w.waitForLoadState('domcontentloaded')
+            return { app, page: w }
+          }
+        } catch {
+          /* window is closing; skip it */
         }
-      } catch {
-        /* window is closing; skip it */
       }
     }
     await new Promise((r) => setTimeout(r, 500))
@@ -158,12 +172,15 @@ export async function connectRuntime(page: Page, user: string, pass: string): Pr
   await page.getByRole('button', { name: 'Disconnect', exact: true }).waitFor({ timeout: 60000 })
 }
 
-/** Quits through the app's own prompt, answering Yes; kills the process if it does not end. */
+/** Quits through the app's own prompt (Yes, or Close without saving on macOS); kills the process if it does not end. */
 export async function quitApp(app: ElectronApplication, page: Page): Promise<void> {
   const closed = new Promise<void>((resolve) => app.once('close', () => resolve()))
   await app.evaluate(({ app: electronApp }) => electronApp.quit()).catch(() => undefined)
+  // macOS asks to save a project with unsaved changes instead of asking to quit.
   await page
     .getByRole('button', { name: 'Yes', exact: true })
+    .or(page.getByRole('button', { name: 'Close without saving', exact: true }))
+    .first()
     .click({ timeout: 10000 })
     .catch(() => undefined)
   const ended = await Promise.race([

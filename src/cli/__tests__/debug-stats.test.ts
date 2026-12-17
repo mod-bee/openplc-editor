@@ -1,5 +1,5 @@
 /**
- * `debug stats`: each task's timing from a board in RTOS mode (FC 0x4e).
+ * `debug stats`: each task's timing from a board in RTOS mode (FC 0x64).
  */
 
 import { parseArgs } from '../args'

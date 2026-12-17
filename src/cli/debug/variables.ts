@@ -36,6 +36,7 @@ import {
 import type { TargetEndian } from '@root/frontend/utils/endian'
 import { lookupBaseType } from '@root/frontend/utils/iec-types-registry'
 import { encodeForceValue } from '@root/frontend/utils/variable-sizes'
+import type { DebugEnumMember } from '@root/middleware/shared/ports/types'
 
 import type { VariableValue } from '../session/protocol'
 
@@ -63,9 +64,8 @@ export interface ResolvedVariable extends DebugLeafInfo {
    */
   inOut?: true
   target?: string
-  /** An enumeration's member names (and their values, when not their position), as the debug tree has them. */
-  enumValues?: string[]
-  enumCodes?: number[]
+  /** An enumeration's members, by name and declared value, as the debug tree has them. */
+  enumValues?: DebugEnumMember[]
 }
 
 export interface DebugVariableIndex {
@@ -176,13 +176,10 @@ export function indexDebugMap(store: OpenPLCStore, map: DebugMap): DebugVariable
   }
 
   // An enumeration's member names, from the tree node at each address.
-  const enumByIndex = new Map<number, Pick<ResolvedVariable, 'enumValues' | 'enumCodes'>>()
+  const enumByIndex = new Map<number, Pick<ResolvedVariable, 'enumValues'>>()
   for (const node of treeMap.values()) {
     if (node.debugIndex === undefined || node.enumValues === undefined || enumByIndex.has(node.debugIndex)) continue
-    enumByIndex.set(node.debugIndex, {
-      enumValues: node.enumValues,
-      ...(node.enumCodes !== undefined ? { enumCodes: node.enumCodes } : {}),
-    })
+    enumByIndex.set(node.debugIndex, { enumValues: node.enumValues })
   }
 
   const all: ResolvedVariable[] = []
@@ -236,8 +233,7 @@ export function filterVariables(index: DebugVariableIndex, filter: string | unde
 /** The enumeration member a read value names, as the watch panel shows it. */
 function enumMemberOf(variable: ResolvedVariable, value: unknown): string | undefined {
   if (variable.enumValues === undefined || typeof value !== 'number') return undefined
-  const position = variable.enumCodes !== undefined ? variable.enumCodes.indexOf(value) : value
-  return variable.enumValues[position]
+  return variable.enumValues.find((member) => member.value === value)?.name
 }
 
 /** What `decodeVariableReply` takes. */
@@ -387,7 +383,7 @@ export function encodeValue(
 ): { success: true; bytes: Uint8Array } | { success: false; error: string } {
   try {
     // An enumeration takes a member name as well as its number, as the editor's force dialog does.
-    return { success: true, bytes: encodeForceValue(input, variable.type, variable.enumValues, variable.enumCodes) }
+    return { success: true, bytes: encodeForceValue(input, variable.type, variable.enumValues) }
   } catch (error) {
     return { success: false, error: error instanceof Error ? error.message : String(error) }
   }

@@ -40,6 +40,8 @@ export type SearchState = {
   revealTarget: (RevealTarget & { seq: number }) | null
   /** What the Cross references panel shows: a name as written in a POU (none: a global's name). */
   xrefRequest: { pou?: string; expression: string; seq: number } | null
+  /** Bumped by each Find in Project that committed results; 0 until the first. */
+  revealRequestId: number
 }
 
 export type SearchActions = {
@@ -54,6 +56,8 @@ export type SearchActions = {
   clearReveal: () => void
   closeCrossReferences: () => void
   clearSearch: () => void
+  /** Asks the workspace to show the Search results. */
+  requestReveal: () => void
 }
 
 export type SearchSlice = SearchState & { searchActions: SearchActions }

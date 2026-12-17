@@ -20,9 +20,8 @@
 import { HardwareModule } from '@root/backend/editor/hardware'
 import { LibraryManagerModule } from '@root/backend/editor/library-manager'
 import { ProjectService } from '@root/backend/editor/services'
-import { parseProjectFiles } from '@root/backend/shared/utils/parse-project-files'
+import { parseRawProjectFiles } from '@root/backend/shared/utils/parse-project-files'
 import type { OpenPLCStore } from '@root/frontend/store'
-import { stlibsToSystemLibraries } from '@root/frontend/utils/stlib-to-system-library'
 import type { PLCProjectData } from '@root/middleware/shared/ports/types'
 
 export interface LoadedProject {
@@ -93,12 +92,7 @@ function hydrateLibraries(store: OpenPLCStore): string[] {
   try {
     const libraries = new LibraryManagerModule()
     const actions = store.getState().libraryActions
-    const bundled = libraries
-      .listInstalled()
-      .filter((library) => library.bundled)
-      .map((library) => library.name)
-    actions.setSystemLibraries(stlibsToSystemLibraries(libraries.loadAll(), bundled))
-    actions.setBundledLibraryNames(bundled)
+    actions.applyInstalledLibraries(libraries.loadAll(), libraries.listInstalled())
     return []
   } catch (err) {
     return [`warning: could not read the installed libraries: ${err instanceof Error ? err.message : String(err)}`]
@@ -116,19 +110,7 @@ export async function loadProject(store: OpenPLCStore, projectPath: string): Pro
     }
   }
 
-  const parsed = parseProjectFiles(
-    raw.data.projectPath,
-    raw.data.projectJson,
-    raw.data.deviceConfig,
-    raw.data.pinMapping,
-    raw.data.pouFiles,
-    raw.data.serverFiles,
-    raw.data.remoteDeviceFiles,
-    raw.data.libraryManifest,
-    // Array guard, same as the project adapter: the IPC payload is a cast,
-    // not validated, so a version-skewed main process must not crash a load.
-    Array.isArray(raw.data.dataTypeFiles) ? raw.data.dataTypeFiles : [],
-  )
+  const parsed = parseRawProjectFiles(raw.data)
 
   // Boards first, exactly as the workspace screen does on load: target-capability
   // resolution and the debug-spec resolver both read `availableBoards`, and

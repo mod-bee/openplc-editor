@@ -1,5 +1,7 @@
 import type { VppPackagePin } from '../../../backend/shared/types/PLC/devices/configuration'
+import type { ProjectHmi } from '../utils/hmi/project-files'
 import type { ConfiguredEtherCATDevice } from './esi-types'
+import type { SystemLibraryEnumMember } from './library-types'
 
 /** Default `T` is `unknown`, not `void`: TS 5.5+ collapses `{ success: true } & void` to `never`. */
 export type Result<T = unknown> = ({ success: true } & T) | { success: false; error: string }
@@ -335,6 +337,8 @@ export interface ModbusRemoteTcpConfig {
   transport?: 'tcp' | 'rtu'
   host?: string
   port?: number
+  /** TCP only. Absent in projects saved before the option; read it through `resolveReconnect`. */
+  reconnect?: boolean
   serialPort?: string
   baudRate?: number
   parity?: ModbusParity
@@ -584,6 +588,8 @@ export interface PLCProjectData {
   }
   /** Project-scope opaque data a VPP screen owns under its (packageId, screenId) key. */
   vppExtensions?: Record<string, Record<string, unknown>>
+  /** Absent when the project has no `hmi/` folder. */
+  hmi?: ProjectHmi
 }
 
 /** Alias used by Monaco completion providers */
@@ -639,6 +645,10 @@ export interface ProjectCapabilities {
   /** Show the runtime-connection status and Start/Stop controls. */
   hasRuntimeControls: boolean
   hasLibraryManifest: boolean
+  /** Show the HMI branch and the + menu's HMI Screen and HMI Widget entries. */
+  hasHmi: boolean
+  /** Author HMI widget blocks: a library project builds them into its archive. */
+  hasHmiWidgets: boolean
 }
 
 export function projectCapabilities(
@@ -659,6 +669,8 @@ export function projectCapabilities(
       hasDebugger: false,
       hasRuntimeControls: false,
       hasLibraryManifest: true,
+      hasHmi: false,
+      hasHmiWidgets: true,
     }
   }
   return {
@@ -675,6 +687,8 @@ export function projectCapabilities(
     hasDebugger: true,
     hasRuntimeControls: true,
     hasLibraryManifest: false,
+    hasHmi: true,
+    hasHmiWidgets: true,
   }
 }
 
@@ -713,6 +727,8 @@ export interface BoardInfo {
    */
   platform?: string
   preview: string
+  /** Picture shown in the dark theme; absent means `preview` serves both themes. */
+  previewDark?: string
   specs: Record<string, string>
   coreVersion?: string
   pins?: {
@@ -733,6 +749,8 @@ export interface BoardInfo {
   defaultSerial?: string
   /** TCP carriers this board can bring up. Absent → every carrier stays on offer; declared only to REMOVE one the firmware can't serve. */
   networkInterfaces?: string[]
+  /** RS-485 enable pin the package fixes per UART. A UART listed here shows no RS-485 pin on the Serial screen. */
+  rs485FixedPins?: Record<string, string>
   /** Debug-channel resolver spec from hals.json/VPP manifest. Absent → "Debugging Not Available". */
   debug?: import('./debug-spec-types').DebugSpec
 }
@@ -795,6 +813,9 @@ export interface VppMetadata {
   } | null
 }
 
+/** `user`: a runtime licence for the hardware; `vpp`: a valid licence of the package; `vendor`: always licensed. */
+export type RuntimeLicenseMode = 'user' | 'vpp' | 'vendor'
+
 export interface PackageManifest {
   formatVersion: string
   package: {
@@ -812,12 +833,16 @@ export interface PackageManifest {
     minEditorVersion?: string
     /** Oldest runtime this package works with. Checked at compile time, since the target device is unknown at install time. */
     minRuntimeVersion?: string
+    /** Who licenses the OpenPLC Runtime on this package's targets. Absent on packages built before the field existed. */
+    runtimeLicense?: RuntimeLicenseMode
   }
   devices: Array<{
     id: string
     name: string
     category?: string
     preview: string
+    /** Optional picture for the dark theme, resolved like `preview`. */
+    previewDark?: string
     target: {
       type: string
       platform?: string
@@ -901,6 +926,8 @@ export interface PackageManifest {
     defaultSerial?: string
     /** Surfaced onto `BoardInfo.networkInterfaces`. Declared only to REMOVE a carrier the firmware can't serve. */
     networkInterfaces?: string[]
+    /** RS-485 enable pin the package fixes per UART, e.g. `{ Serial3: 'PA14' }`. Surfaced onto `BoardInfo.rs485FixedPins`. */
+    rs485FixedPins?: Record<string, string>
     /** Absence means no debug channel is declared. */
     debug?: import('./debug-spec-types').DebugSpec
     /** Merged over the preset the editor derives from the target type. */
@@ -1221,7 +1248,7 @@ export interface RtosTaskStats {
   stackBytes?: number
 }
 
-/** A service task: [0] Modbus, the debugger and discovery; [1] OPC-UA and S7. */
+/** A service task: [0] Modbus, the debugger and discovery; [1] OPC-UA, S7, the Modbus master and the board's HMI. */
 export interface RtosServiceStats {
   iterationMaxUs: number
   /** Requests answered "busy" because a task they needed was stalled. */
@@ -1229,7 +1256,7 @@ export interface RtosServiceStats {
   stackFreeBytes: number
 }
 
-/** What a board in RTOS mode reports about its tasks (FC 0x4E, version 2). */
+/** What a board in RTOS mode reports about its tasks (FC 0x64, version 2). */
 export interface RtosStats {
   tasks: RtosTaskStats[]
   services: RtosServiceStats[]
@@ -1394,6 +1421,9 @@ export interface FbInstanceInfo {
   key: string
 }
 
+/** A member of an enumerated type as the debugger shows and forces it: its name and the integer the wire carries. */
+export type DebugEnumMember = SystemLibraryEnumMember
+
 /** Debug Tree Node — represents a node in the hierarchical debugger variable tree */
 export interface DebugTreeNode {
   name: string
@@ -1405,13 +1435,12 @@ export interface DebugTreeNode {
   children?: DebugTreeNode[]
   debugIndex?: number
   arrayIndices?: number[]
-  /** Member names of an enumerated type, indexed by the underlying integer value; the wire still carries an INT. */
-  enumValues?: string[]
   /**
-   * The value of each of `enumValues`, same order, for a data type with named
-   * values (IEC 61131-3 Ed.3 6.4.4.3); absent when a member's value is its position.
+   * Members of an enumerated type with their values; the wire still carries the integer. A project
+   * data type with named values (IEC 61131-3 Ed.3 6.4.4.3) carries each declared value, NaN where
+   * the editor cannot read it.
    */
-  enumCodes?: number[]
+  enumValues?: DebugEnumMember[]
 }
 
 /** Union type representing logs from either v3 (string) or v4 (array) runtime */

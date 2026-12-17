@@ -1,5 +1,5 @@
 /**
- * Whole STRING / WSTRING values over FC 0x4F DEBUG_GET_TEXT, read in chunks the
+ * Whole STRING / WSTRING values over FC 0x65 DEBUG_GET_TEXT, read in chunks the
  * target sizes to its frame. A target without the code (runtime v4 before it,
  * bare-metal firmware before {@link DEBUG_TEXT_MIN_FIRMWARE}) is detected once per
  * debug channel; the caller then keeps the 126-unit window of FC 0x43/0x44.
@@ -7,10 +7,10 @@
 import { isVersionAtLeast } from '../../../frontend/utils/semver'
 import type { DebugTextChunkRequest, DebugTextChunkResult, DebugTextResult, DebugVersionResult } from './types'
 
-/** First bare-metal firmware (FC 0x47 version) that answers FC 0x4F. */
-export const DEBUG_TEXT_MIN_FIRMWARE = '4.2.8'
+/** First bare-metal firmware (FC 0x47 version) that answers FC 0x65. */
+export const DEBUG_TEXT_MIN_FIRMWARE = '4.2.9'
 
-/** Wait for the first FC 0x4F on a target with no version read (runtime v4); an older one answers ERROR_PROCESSING or nothing. */
+/** Wait for the first FC 0x65 on a target with no version read (runtime v4); an older one answers ERROR_PROCESSING or nothing. */
 export const DEBUG_TEXT_PROBE_TIMEOUT_MS = 1500
 
 /** Times a read starts again because the value's length changed under it. */
@@ -32,7 +32,7 @@ export function decodeTextUnits(data: Uint8Array, wide: boolean): string {
 }
 
 /**
- * Read one whole value through `fetch(offset, max)`, one FC 0x4F request each.
+ * Read one whole value through `fetch(offset, max)`, one FC 0x65 request each.
  * When `len` or `cap` changes between chunks the read starts again, so the text
  * never joins two values of different length.
  */
@@ -78,10 +78,10 @@ export interface DebugTextChannel {
   getVersion?(): Promise<DebugVersionResult>
 }
 
-const UNSUPPORTED_ERROR = 'The target does not support reading long strings (FC 0x4F)'
+const UNSUPPORTED_ERROR = 'The target does not support reading long strings (FC 0x65)'
 const UNSUPPORTED: DebugTextResult = { success: false, error: UNSUPPORTED_ERROR, unsupported: true }
 
-/** Per channel, so per debug session: whether the target answers FC 0x4F, once known. */
+/** Per channel, so per debug session: whether the target answers FC 0x65, once known. */
 const supportByChannel = new WeakMap<DebugTextChannel, boolean>()
 
 /**
@@ -119,7 +119,7 @@ export async function readDebugTextFromChannel(
       ...(probing ? { timeoutMs: DEBUG_TEXT_PROBE_TIMEOUT_MS } : {}),
     })
     if (probing) {
-      // Any reply in the 0x4F format proves the code; silence or an exception disproves it.
+      // Any reply in the 0x65 format proves the code; silence or an exception disproves it.
       const answered = chunk.success || chunk.status !== undefined
       supportByChannel.set(channel, answered)
       probing = false

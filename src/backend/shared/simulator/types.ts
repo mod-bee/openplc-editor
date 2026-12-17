@@ -17,11 +17,13 @@ export enum ModbusFunctionCode {
    *  which already reports the state — there is deliberately no second FC for
    *  querying it. */
   PLC_SET_STATE = 0x4b,
+  /** Store a generated board ID once, on a board without a factory ID. */
+  PROVISION_BOARD_ID = 0x4e,
   /** Per-task timing of a board in RTOS mode. Read-only; a board built as a
    *  single loop does not answer it. */
-  DEBUG_GET_TASK_STATS = 0x4e,
+  DEBUG_GET_TASK_STATS = 0x64,
   /** A STRING / WSTRING value in chunks, any declared length. Older targets do not answer it. */
-  DEBUG_GET_TEXT = 0x4f,
+  DEBUG_GET_TEXT = 0x65,
 }
 
 export enum ModbusDebugResponse {
@@ -49,8 +51,12 @@ export enum ModbusDebugResponse {
   READ_ONLY = 0x87,
   /** PLC_SET_STATE only: a cold restart (request 0x03) was refused because the
    *  PLC is running. Discarding retained values must follow a deliberate stop,
-   *  as on the OpenPLC Linux runtime. */
+   *  as on the OpenPLC Linux runtime. Shares 0x88 with BOARD_ID_TAKEN: each is
+   *  sent only for its own function code. */
   REFUSED_RUNNING = 0x88,
+  /** PROVISION_BOARD_ID only: the board already has an ID (factory or stored). */
+  // eslint-disable-next-line @typescript-eslint/no-duplicate-enum-values -- FC-scoped status, shared with REFUSED_RUNNING
+  BOARD_ID_TAKEN = 0x88,
 }
 
 /** Runtime states reported by DEBUG_GET_STATUS and PLC_SET_STATE (and by

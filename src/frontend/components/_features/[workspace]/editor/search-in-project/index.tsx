@@ -90,7 +90,7 @@ export default function SearchInProject({ onClose }: SearchInProjectModalProps) 
   const { toast } = useToast()
   const {
     project: { data, meta },
-    searchActions: { setSearchQuery, setSearchResults, setSensitiveCase, setRegularExpression },
+    searchActions: { setSearchQuery, setSearchResults, setSensitiveCase, setRegularExpression, requestReveal },
   } = useOpenPLCStore()
 
   useEffect(() => {
@@ -211,6 +211,7 @@ export default function SearchInProject({ onClose }: SearchInProjectModalProps) 
       matches: result.matches,
       searchCounts: result.matches.length,
     })
+    requestReveal()
     onClose()
   }
 

@@ -56,11 +56,35 @@ describe('ForceValueDialog', () => {
   })
 
   it("picks an enumeration's member by name, starting at the value now", async () => {
-    const { onForce } = renderDialog({ type: 'INT', enumValues: ['Off', 'Hand', 'Auto'], currentValue: 'Hand' })
+    const { onForce } = renderDialog({
+      type: 'INT',
+      enumValues: [
+        { name: 'Off', value: 0 },
+        { name: 'Hand', value: 1 },
+        { name: 'Auto', value: 2 },
+      ],
+      currentValue: 'Hand',
+    })
     const select = screen.getByLabelText('Value') as HTMLSelectElement
     expect(select.value).toBe('Hand')
     fireEvent.change(select, { target: { value: 'Auto' } })
     fireEvent.click(screen.getByText('Force'))
     await waitFor(() => expect(onForce).toHaveBeenCalledWith(new Uint8Array([2, 0]), 'Auto'))
+  })
+
+  it("forces a named-value enumeration's declared value, and starts at its first member", async () => {
+    const { onForce } = renderDialog({
+      type: 'INT',
+      enumValues: [
+        { name: 'Idle', value: 10 },
+        { name: 'Run', value: 20 },
+      ],
+      currentValue: '99',
+    })
+    const select = screen.getByLabelText('Value') as HTMLSelectElement
+    expect(select.value).toBe('Idle')
+    fireEvent.change(select, { target: { value: 'Run' } })
+    fireEvent.click(screen.getByText('Force'))
+    await waitFor(() => expect(onForce).toHaveBeenCalledWith(new Uint8Array([20, 0]), 'Run'))
   })
 })

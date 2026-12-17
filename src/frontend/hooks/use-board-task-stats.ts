@@ -1,5 +1,5 @@
 /**
- * Polls a connected board's RTOS task statistics (FC 0x4e) while `active`, for
+ * Polls a connected board's RTOS task statistics (FC 0x64) while `active`, for
  * the Runtime Status screen. The first successful read only starts a new window,
  * so the figures shown cover the time since the screen opened; the services'
  * busy counts, which the board keeps since boot, are shown relative to that read.

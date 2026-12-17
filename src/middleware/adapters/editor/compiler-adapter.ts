@@ -12,13 +12,13 @@
  */
 
 import {
-  archivesForProject,
   findLibrariesMissingNativeSources,
   injectLibraryBlocks,
   libraryStructTypes,
 } from '../../../backend/shared/library/inject-library-blocks'
 import { libraryVerifyProject } from '../../../backend/shared/library/library-verify-data'
 import { collectNativePous, type NativePouRef } from '../../../backend/shared/library/native-pou-list'
+import { buildLibraryArchives } from '../../../backend/shared/library/select-library-archives'
 import type { TranspileLibraryType } from '../../../backend/shared/transpilers/st-transpiler/types'
 import { preprocessPous } from '../../../backend/shared/utils/PLC/preprocess-pous'
 import type {
@@ -74,6 +74,8 @@ export interface IpcProjectData {
   originalCppPous?: Array<{ name: string; code: string; variables: unknown[] }>
   /** The enabled libraries' STRUCTs (see `libraryStructTypes`), for the transpiler's wire types. */
   libraryTypes?: TranspileLibraryType[]
+  /** The project's HMI files, verbatim; a library build compiles its widget blocks. */
+  hmi?: PLCProjectData['hmi']
 }
 
 /** Converts a flat port POU to the editor's discriminated-union IPC format. */
@@ -118,6 +120,7 @@ function toIpcProjectData(
     ...(data.vppExtensions ? { vppExtensions: data.vppExtensions } : {}),
     ...(data.originalCppPous ? { originalCppPous: data.originalCppPous as IpcProjectData['originalCppPous'] } : {}),
     ...(data.libraryTypes ? { libraryTypes: data.libraryTypes } : {}),
+    ...(data.hmi ? { hmi: data.hmi } : {}),
   }
 }
 
@@ -206,7 +209,7 @@ export function createEditorCompilerAdapter(deps: EditorCompilerAdapterDeps = {}
         args,
         {
           getAvailableBoards: () => window.bridge.getAvailableBoards(),
-          loadAllLibraries: async () => (await window.bridge.loadAllLibraries()) as StlibArchiveDTO[],
+          loadBuildLibraries: async (listed) => (await window.bridge.loadBuildLibraries(listed)).archives,
           runCompileProgram: (compileArgs, onMessage) => window.bridge.runCompileProgram(compileArgs, onMessage),
           findPackageUpdateNotice: deps.findPackageUpdateNotice,
         },
@@ -220,10 +223,8 @@ export function createEditorCompilerAdapter(deps: EditorCompilerAdapterDeps = {}
     ): Promise<DebugCompileResult> {
       // Same graft as the program build path — a debug compile has to see
       // the identical POU set or the debug map won't match the firmware.
-      const archives = archivesForProject(
-        args.projectData,
-        (await window.bridge.loadAllLibraries()) as StlibArchiveDTO[],
-      )
+      const { archives: loaded } = await window.bridge.loadBuildLibraries(args.projectData.libraries ?? [])
+      const archives = buildLibraryArchives(loaded)
 
       const missingSources = findLibrariesMissingNativeSources(args.projectData, archives)
       if (missingSources.length > 0) {

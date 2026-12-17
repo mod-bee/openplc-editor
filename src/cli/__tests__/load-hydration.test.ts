@@ -28,8 +28,7 @@ const record =
     return args
   }
 
-let setSystemLibraries: jest.Mock
-let setBundledLibraryNames: jest.Mock
+let applyInstalledLibraries: jest.Mock
 let canEdit = true
 let isEphemeralProject = false
 
@@ -37,8 +36,7 @@ const store = {
   getState: () => ({
     deviceActions: { setAvailableOptions: record('setAvailableOptions') },
     libraryActions: {
-      setSystemLibraries,
-      setBundledLibraryNames,
+      applyInstalledLibraries,
     },
     sharedWorkspaceActions: { handleOpenProjectResponse: record('handleOpenProjectResponse') },
     project: { meta: { name: 'demo' }, data: {} },
@@ -65,6 +63,7 @@ jest.mock('@root/backend/editor/services', () => ({
 
 jest.mock('@root/backend/shared/utils/parse-project-files', () => ({
   parseProjectFiles: () => ({ warnings: ['a parse warning'] }),
+  parseRawProjectFiles: () => ({ warnings: ['a parse warning'] }),
 }))
 
 jest.mock('@root/backend/editor/library-manager', () => ({
@@ -77,16 +76,11 @@ jest.mock('@root/backend/editor/library-manager', () => ({
   })),
 }))
 
-jest.mock('@root/frontend/utils/stlib-to-system-library', () => ({
-  stlibsToSystemLibraries: (input: unknown) => input,
-}))
-
 beforeEach(() => {
   calls.length = 0
   canEdit = true
   isEphemeralProject = false
-  setSystemLibraries = jest.fn(record('setSystemLibraries'))
-  setBundledLibraryNames = jest.fn(record('setBundledLibraryNames'))
+  applyInstalledLibraries = jest.fn(record('applyInstalledLibraries'))
 })
 
 describe('loadProject library hydration', () => {
@@ -98,22 +92,23 @@ describe('loadProject library hydration', () => {
     // state get to run.
     expect(calls).toEqual([
       'setAvailableOptions',
-      'setSystemLibraries',
-      'setBundledLibraryNames',
+      'applyInstalledLibraries',
       'handleOpenProjectResponse',
       'setAvailableOptions',
     ])
   })
 
-  it('passes the installed archives through, and names only the bundled ones', async () => {
+  it('passes the installed archives and the installed list through', async () => {
     await loadProject(store, '/tmp/p')
 
-    expect(setSystemLibraries).toHaveBeenCalledWith(archives)
-    expect(setBundledLibraryNames).toHaveBeenCalledWith(['bundled-one'])
+    expect(applyInstalledLibraries).toHaveBeenCalledWith(archives, [
+      { name: 'bundled-one', bundled: true },
+      { name: 'user-one', bundled: false },
+    ])
   })
 
   it('warns rather than failing the load when the library store cannot be read', async () => {
-    setSystemLibraries = jest.fn(() => {
+    applyInstalledLibraries = jest.fn(() => {
       throw new Error('registry unreadable')
     })
 

@@ -5,6 +5,7 @@ import {
   buildGetStatusRequest,
   buildGetTextRequest,
   buildPlcSetStateRequest,
+  buildProvisionBoardIdRequest,
   buildReadLicenseRequest,
   buildWriteLicenseRequest,
   DEBUG_BUSY_ERROR,
@@ -16,6 +17,7 @@ import {
   parseGetTextResponse,
   parseGetVersionResponse,
   parsePlcSetStateResponse,
+  parseProvisionBoardIdResponse,
   parseReadLicenseResponse,
   parseWriteLicenseResponse,
   type PlcSetStateRequest,
@@ -23,6 +25,7 @@ import {
   taskStatsPduLength,
 } from '@root/backend/shared/debug/modbus-pdu'
 import type {
+  DebugBoardIdProvisionResult,
   DebugDeviceIdResult,
   DebugLicenseReadResult,
   DebugLicenseWriteResult,
@@ -89,7 +92,7 @@ class NoReplyError extends Error {
 /** The largest reply page: a full frame. */
 const TASK_STATS_MAX_REPLY_BYTES = 272
 
-/** The largest FC 0x4F reply: a full frame. */
+/** The largest FC 0x65 reply: a full frame. */
 const TEXT_MAX_REPLY_BYTES = 272
 
 const ARDUINO_BOOTLOADER_DELAY_MS = 2500
@@ -657,6 +660,23 @@ export class ModbusRtuClient implements DeviceModbusTransport {
     }
   }
 
+  /** FC 0x4E. Stores a generated board ID once; the board refuses it when it already has one. The reply PDU starts at offset 7. */
+  async provisionBoardId(id: Uint8Array): Promise<DebugBoardIdProvisionResult> {
+    try {
+      const pdu = buildProvisionBoardIdRequest(id)
+      const request = this.assembleRequest(ModbusFunctionCode.PROVISION_BOARD_ID, Buffer.from(pdu.subarray(1)))
+      const response = await this.sendRequest(request)
+
+      if (response.length < 9) {
+        return { success: false, error: `Invalid response: too short (${response.length} bytes, need at least 9)` }
+      }
+
+      return parseProvisionBoardIdResponse(Uint8Array.prototype.slice.call(response, 7))
+    } catch (error) {
+      return { success: false, error: getErrorMessage(error) }
+    }
+  }
+
   /**
    * FC 0x4A — read the stored license blob back. Uses the size-aware framing: a
    * 98-byte blob does not arrive inside one idle window at low baud rates, and the
@@ -693,7 +713,7 @@ export class ModbusRtuClient implements DeviceModbusTransport {
   /**
    * FC 0x48 DEBUG_GET_DEVICE_ID. Bare `[FC]` PDU (no payload). Response offsets
    * account for the 6-byte TCP-compat padding sendRequestImpl prepends, so the
-   * pure PDU `[FC][status][id_len:u8][id_bytes...]` starts at offset 7 — hand it
+   * pure PDU `[FC][status][count:u8][sources...]` starts at offset 7 — hand it
    * to the shared parseGetDeviceIdResponse rather than parsing inline.
    */
   async getDeviceId(): Promise<DebugDeviceIdResult> {
@@ -743,7 +763,7 @@ export class ModbusRtuClient implements DeviceModbusTransport {
     }
   }
 
-  /** FC 0x47 -- firmware version, which says whether the board knows FC 0x4F. */
+  /** FC 0x47 -- firmware version, which says whether the board knows FC 0x65. */
   async getVersion(): Promise<DebugVersionResult> {
     try {
       const request = this.assembleRequest(ModbusFunctionCode.DEBUG_GET_VERSION, Buffer.alloc(0))
@@ -758,7 +778,7 @@ export class ModbusRtuClient implements DeviceModbusTransport {
   }
 
   /**
-   * FC 0x4F -- one chunk of a STRING / WSTRING value; see readDebugTextFromChannel.
+   * FC 0x65 -- one chunk of a STRING / WSTRING value; see readDebugTextFromChannel.
    * Size-aware framing: the reply's length follows from its header.
    */
   async getTextChunk(request: DebugTextChunkRequest): Promise<DebugTextChunkResult> {
@@ -788,7 +808,7 @@ export class ModbusRtuClient implements DeviceModbusTransport {
   private taskStatsAnswered = false
 
   /**
-   * FC 0x4e -- per-task timing of a board in RTOS mode, a page of tasks per
+   * FC 0x64 -- per-task timing of a board in RTOS mode, a page of tasks per
    * request (readTaskStats). Size-aware framing, as for the license: a page runs
    * to a few hundred bytes, and its length follows from the task names.
    *

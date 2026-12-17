@@ -50,6 +50,7 @@
 
 import { parseHybridPouFromString } from '../../../frontend/utils/PLC/pou-text-parser'
 import { compareSemver } from '../../../frontend/utils/semver'
+import { readField } from '../../../frontend/utils/stlib-to-system-library'
 import type { StlibArchiveDTO } from '../../../middleware/shared/ports/library-port'
 import type { PLCPou, PLCProjectData } from '../../../middleware/shared/ports/types'
 import type { TranspileLibraryType } from '../transpilers/st-transpiler/types'
@@ -255,13 +256,15 @@ export function libraryStructTypes(
       if (type.kind !== 'struct' || !type.fields) continue
       out.push({
         name: type.name,
-        fields: type.fields.map((f) => ({
-          name: f.displayName ?? f.name,
-          type:
-            f.elementTypeName && f.arrayDimensions?.length
-              ? `ARRAY [${f.arrayDimensions.map((d) => `${d.start}..${d.end}`).join(', ')}] OF ${f.elementTypeName}`
-              : f.type,
-        })),
+        fields: type.fields.flatMap((raw) => {
+          const f = readField(raw)
+          if (f === null) return []
+          const type =
+            f.elementTypeName !== undefined && f.dimensions !== undefined
+              ? `ARRAY [${f.dimensions.join(', ')}] OF ${f.elementTypeName}`
+              : f.type
+          return [{ name: f.displayName ?? f.name, type }]
+        }),
       })
     }
   }

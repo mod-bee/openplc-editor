@@ -70,7 +70,7 @@ export function textHead(text: string, wide: boolean, units: number): string {
 
 /**
  * A polled STRING / WSTRING value (`"…"`) longer than {@link SHOWN_TEXT_CHARS} runtime units: its text,
- * the start that is shown, and its length. `runtimeLength` is the length the runtime reported (FC 0x4F),
+ * the start that is shown, and its length. `runtimeLength` is the length the runtime reported (FC 0x65),
  * in its units; without it the length is counted from the text.
  */
 export function longDebugText(

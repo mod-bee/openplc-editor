@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Autonomy®
 /*
-modbus_debug.h - OpenPLC always-on debugger function codes (0x41-0x4F)
+modbus_debug.h - OpenPLC always-on debugger function codes (0x41-0x4E, 0x64-0x65)
 
 The debugger PDU handlers, dispatched from process_mbpacket. Kept ungated: the
 dispatch in modbus_pdu references them unconditionally (the always-on debugger is
@@ -39,8 +39,16 @@ void rebootToBootloader(const uint8_t *magic);
 // side-effect free (unlike 0x4C, which raises the unlock prompt on the device),
 // so the editor can poll it while waiting for the user to unlock.
 void getLockState(void);
+// FC 0x4E -- store a generated board ID once. `id` points at the 16 payload bytes; the frame carries a CRC on RTU.
+void debugProvisionBoardId(const uint8_t *id);
+#ifdef HMI_TEST_READOUT
+// FC 0x4F / 0x50 -- test-only HMI readout, compiled in by `openplc-cli compile
+// --hmi-test-readout`: the current display list in chunks, and the HMI task's counters.
+void hmiGetDisplayList(uint32_t offset, uint8_t max_len);
+void hmiGetStats(void);
+#endif
 
-// FC 0x4F -- one chunk of a STRING/WSTRING at any declared length.
+// FC 0x65 -- one chunk of a STRING/WSTRING at any declared length.
 // PDU request:  [FC][arr:u8][elem:u16][offset:u16][max:u16]
 // PDU response: [FC][status][tag][flags][cap:u16][len:u16][offset:u16][count:u16][tick:u32][data]
 // Header fields big-endian; data is STRING bytes or WSTRING little-endian units.
@@ -48,7 +56,7 @@ void getLockState(void);
 void debugGetText(uint8_t arr, uint16_t elem, uint16_t offset, uint16_t max);
 
 #if OPENPLC_RTOS
-// PDU request:  [FC 0x4E][flags:u8][first_task:u8]   flags bit 0 = reset the window
+// PDU request:  [FC 0x64][flags:u8][first_task:u8]   flags bit 0 = reset the window
 // PDU response: [FC][status][plc_rtos_encode_stats() v2 blob, one page of tasks]
 void debugGetTaskStats(uint8_t flags, uint8_t first_task);
 #endif

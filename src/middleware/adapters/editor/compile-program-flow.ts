@@ -16,15 +16,18 @@
  */
 
 import {
-  archivesForProject,
   findLibrariesMissingNativeSources,
   injectLibraryBlocks,
   libraryStructTypes,
 } from '../../../backend/shared/library/inject-library-blocks'
+import { buildLibraryArchives } from '../../../backend/shared/library/select-library-archives'
 import type { TranspileLibraryType } from '../../../backend/shared/transpilers/st-transpiler/types'
 import { preprocessPous } from '../../../backend/shared/utils/PLC/preprocess-pous'
+import { hmiBuildSources } from '../../../frontend/utils/PLC/hmi-build-sources'
 import type { CompileProgramArgs } from '../../shared/ports/compiler-port'
+import type { HmiBuildSources } from '../../shared/ports/hmi-preview-types'
 import type { StlibArchiveDTO } from '../../shared/ports/library-port'
+import type { LibraryRef } from '../../shared/ports/library-types'
 import type {
   BoardInfo,
   CompileProgressEvent,
@@ -72,6 +75,8 @@ export type CompileProgramIpcArgs = [
    * `vppIo` capability; non-VPP boards ignore this slot and it is a no-op.
    */
   vendorScreenData: Record<string, unknown> | null,
+  /** The project's HMI (`hmiBuildSources`), null when it has no screens; checked in the main process. */
+  hmi: HmiBuildSources | null,
 ]
 
 /**
@@ -82,8 +87,11 @@ export type CompileProgramIpcArgs = [
 export interface CompileProgramTransport {
   /** Board catalogue — hals.json entries plus installed VPP packages. */
   getAvailableBoards: () => Promise<Map<string, BoardInfo>>
-  /** Every installed library archive, for the C++-block graft. */
-  loadAllLibraries: () => Promise<StlibArchiveDTO[]>
+  /**
+   * The archives a build of a project listing `listed` compiles against, verbatim: the pre-installed ones, and the
+   * listed ones at the versions they pin.
+   */
+  loadBuildLibraries: (listed: ReadonlyArray<LibraryRef>) => Promise<readonly unknown[]>
   /**
    * Start the compile pipeline and stream its messages back. Fire-and-forget:
    * completion is signalled by a `closePort` message, not by resolution.
@@ -138,7 +146,7 @@ export type PrepareProjectResult = { ok: true; prepared: PreparedProject } | { o
  */
 export async function prepareProjectForCompile(
   args: Pick<CompileProgramArgs, 'projectData' | 'boardTarget' | 'isSimulator'>,
-  transport: Pick<CompileProgramTransport, 'getAvailableBoards' | 'loadAllLibraries' | 'findPackageUpdateNotice'>,
+  transport: Pick<CompileProgramTransport, 'getAvailableBoards' | 'loadBuildLibraries' | 'findPackageUpdateNotice'>,
   onProgress: (event: CompileProgressEvent) => void,
 ): Promise<PrepareProjectResult> {
   const boards = await transport.getAvailableBoards()
@@ -174,8 +182,8 @@ export async function prepareProjectForCompile(
   // generation downstream.  See `injectLibraryBlocks` for the renaming
   // contract and for why the archive ships source rather than the
   // already-lowered ST.
-  // Every installed version is in the pool: one per library from here on.
-  const archives = archivesForProject(args.projectData, await transport.loadAllLibraries())
+  // The pre-installed libraries and the listed ones, each at the version the project pins.
+  const archives = buildLibraryArchives(await transport.loadBuildLibraries(args.projectData.libraries ?? []))
 
   // A native block with no source cannot be built by any consumer.
   const missingSources = findLibrariesMissingNativeSources(args.projectData, archives)
@@ -234,7 +242,7 @@ export async function compileProgramFlow(
 ): Promise<CompileResult> {
   const preparation = await prepareProjectForCompile(args, transport, onProgress)
   if (!preparation.ok) return { success: false, error: preparation.error }
-  const { processedData, boardCore } = preparation.prepared
+  const { processedData, boardCore, archives } = preparation.prepared
 
   const ipcData = toIpcProjectData(processedData)
 
@@ -255,6 +263,7 @@ export async function compileProgramFlow(
       args.cleanBuild ?? false,
       args.communicationPort ?? null,
       args.vendorScreenData ?? null,
+      hmiBuildSources(args.projectData, archives),
     ]
 
     transport.runCompileProgram(compileArgs, (data: Record<string, unknown>) => {

@@ -35,7 +35,7 @@ protocol, transport, register and debug layers agree on the same contracts.
 #include "arduino_runtime_glue.h"
 // Bytes the DEBUG_GET response spends before its first value.
 #define MB_DEBUG_GET_HEADER    11
-// Bytes the DEBUG_GET_TEXT (0x4F) response spends before its data:
+// Bytes the DEBUG_GET_TEXT (0x65) response spends before its data:
 // [id][FC][status][tag][flags][cap:2][len:2][offset:2][count:2][tick:4].
 #define MB_DEBUG_TEXT_HEADER   17
 
@@ -86,6 +86,9 @@ protocol, transport, register and debug layers agree on the same contracts.
 // programming lock is engaged. Not an error code, because the editor keeps
 // asking for a few seconds while the user clears the lock at the device.
 #define MB_REFUSED_LOCKED                0x6C
+// MB_FC_PROVISION_BOARD_ID only: refused because the board already has an ID
+// (factory ID or a generated one already stored).
+#define MB_BOARD_ID_TAKEN                0x88
 
 // Modbus registers struct
 // What a Modbus slave is, on this firmware: an id. The register banks that used
@@ -119,10 +122,16 @@ enum {
     MB_FC_PLC_SET_STATE       = 0x4B, // Set the runtime run/stop state
     MB_FC_REBOOT_BOOTLOADER   = 0x4C, // Reboot the device into its firmware bootloader (magic-guarded)
     MB_FC_GET_LOCK_STATE      = 0x4D, // Read the device's programming-lock state (read-only)
-#if OPENPLC_RTOS
-    MB_FC_DEBUG_GET_TASK_STATS = 0x4E, // RTOS mode: per-task scan/latency/overrun statistics
+    // Store a generated board ID once (write-once).
+    MB_FC_PROVISION_BOARD_ID  = 0x4E,
+#ifdef HMI_TEST_READOUT
+    MB_FC_HMI_GET_DL          = 0x4F, // Tests only: read the HMI's current display list in chunks
+    MB_FC_HMI_GET_STATS       = 0x50, // Tests only: read the HMI task's counters
 #endif
-    MB_FC_DEBUG_GET_TEXT      = 0x4F, // One chunk of a STRING/WSTRING at any declared length
+#if OPENPLC_RTOS
+    MB_FC_DEBUG_GET_TASK_STATS = 0x64, // RTOS mode: per-task scan/latency/overrun statistics
+#endif
+    MB_FC_DEBUG_GET_TEXT      = 0x65, // One chunk of a STRING/WSTRING at any declared length
 };
 
 //Exception Codes

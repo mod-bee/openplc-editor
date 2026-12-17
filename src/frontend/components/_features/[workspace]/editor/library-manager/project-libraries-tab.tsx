@@ -46,6 +46,7 @@ interface ProjectLibrariesTabProps {
   installed: InstalledLibrary[]
 }
 
+/** The project's libraries: pre-installed, enabled and available ones. */
 const ProjectLibrariesTab = ({ installed }: ProjectLibrariesTabProps) => {
   const store = useOpenPLCStoreApi()
   const enabledNames = useOpenPLCStore((s) => s.enabledLibraries)

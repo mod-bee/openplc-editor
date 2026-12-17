@@ -35,6 +35,8 @@ describe('createSearchSlice', () => {
     expect(state.sensitiveCase).toBe(false)
     expect(state.regularExpression).toBe(false)
     expect(state.revealTarget).toBeNull()
+    expect(state.xrefRequest).toBeNull()
+    expect(state.revealRequestId).toBe(0)
   })
 
   // -------------------------------------------------------------------------
@@ -150,5 +152,13 @@ describe('createSearchSlice', () => {
     expect(state.sensitiveCase).toBe(false)
     expect(state.regularExpression).toBe(false)
     expect(state.revealTarget).toBeNull()
+  })
+
+  it('requestReveal bumps the reveal request on every call, and clearSearch keeps it', () => {
+    store.getState().searchActions.requestReveal()
+    store.getState().searchActions.requestReveal()
+    expect(store.getState().revealRequestId).toBe(2)
+    store.getState().searchActions.clearSearch()
+    expect(store.getState().revealRequestId).toBe(2)
   })
 })

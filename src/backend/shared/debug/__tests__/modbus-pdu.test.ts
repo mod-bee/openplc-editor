@@ -18,6 +18,7 @@ import {
   buildGetStatusRequest,
   buildGetTaskStatsRequest,
   buildGetVersionRequest,
+  buildProvisionBoardIdRequest,
   buildReadLicenseRequest,
   buildSetVariableRequest,
   buildWriteLicenseRequest,
@@ -30,6 +31,7 @@ import {
   parseGetStatusResponse,
   parseGetTaskStatsPage,
   parseGetVersionResponse,
+  parseProvisionBoardIdResponse,
   parseReadLicenseResponse,
   parseSetVariableResponse,
   parseWriteLicenseResponse,
@@ -373,27 +375,83 @@ describe('buildGetDeviceIdRequest / parseGetDeviceIdResponse', () => {
     expect(buf[0]).toBe(ModbusFunctionCode.DEBUG_GET_DEVICE_ID)
   })
 
-  it('parses id bytes and hex on success', () => {
+  it('parses one hardware source', () => {
     const buf = new Uint8Array([
       ModbusFunctionCode.DEBUG_GET_DEVICE_ID,
       ModbusDebugResponse.SUCCESS,
-      0x03, // id_len = 3
+      0x01, // count
+      0x01, // kind: hardware
+      0x03, // len
       0x0a,
       0xbc,
       0x01,
     ])
     const result = parseGetDeviceIdResponse(buf)
     expect(result.success).toBe(true)
-    expect(Array.from(result.deviceId!)).toEqual([0x0a, 0xbc, 0x01])
-    expect(result.deviceIdHex).toBe('0abc01')
+    expect(result.sources).toHaveLength(1)
+    expect(result.sources![0].kind).toBe('hardware')
+    expect(Array.from(result.sources![0].bytes)).toEqual([0x0a, 0xbc, 0x01])
   })
 
-  it('handles id_len = 0 (unsupported core) as success with empty id', () => {
+  it('parses a generated source and several sources in order', () => {
+    const buf = new Uint8Array([
+      ModbusFunctionCode.DEBUG_GET_DEVICE_ID,
+      ModbusDebugResponse.SUCCESS,
+      0x02,
+      0x02,
+      0x02,
+      0x11,
+      0x22,
+      0x01,
+      0x01,
+      0x33,
+    ])
+    const result = parseGetDeviceIdResponse(buf)
+    expect(result.success).toBe(true)
+    expect(result.sources!.map((s) => s.kind)).toEqual(['generated', 'hardware'])
+    expect(Array.from(result.sources![0].bytes)).toEqual([0x11, 0x22])
+    expect(Array.from(result.sources![1].bytes)).toEqual([0x33])
+  })
+
+  it('handles count = 0 (no ID) as success with no sources', () => {
     const buf = new Uint8Array([ModbusFunctionCode.DEBUG_GET_DEVICE_ID, ModbusDebugResponse.SUCCESS, 0x00])
     const result = parseGetDeviceIdResponse(buf)
     expect(result.success).toBe(true)
-    expect(result.deviceIdHex).toBe('')
-    expect(Array.from(result.deviceId!)).toEqual([])
+    expect(result.sources).toEqual([])
+  })
+
+  it('ignores trailing bytes after the last source', () => {
+    const buf = new Uint8Array([ModbusFunctionCode.DEBUG_GET_DEVICE_ID, ModbusDebugResponse.SUCCESS, 0x00, 0xaa, 0xbb])
+    expect(parseGetDeviceIdResponse(buf).sources).toEqual([])
+  })
+
+  it('flags an unknown source kind', () => {
+    const buf = new Uint8Array([
+      ModbusFunctionCode.DEBUG_GET_DEVICE_ID,
+      ModbusDebugResponse.SUCCESS,
+      0x01,
+      0x07,
+      0x01,
+      0x0a,
+    ])
+    const result = parseGetDeviceIdResponse(buf)
+    expect(result.success).toBe(false)
+    expect(result.error).toMatch(/Unknown identity source kind 0x7/)
+  })
+
+  it('flags an empty source', () => {
+    const buf = new Uint8Array([ModbusFunctionCode.DEBUG_GET_DEVICE_ID, ModbusDebugResponse.SUCCESS, 0x01, 0x01, 0x00])
+    const result = parseGetDeviceIdResponse(buf)
+    expect(result.success).toBe(false)
+    expect(result.error).toMatch(/Incomplete identity source 1 of 1/)
+  })
+
+  it('surfaces LIC_UNSUPPORTED as unsupported', () => {
+    const result = parseGetDeviceIdResponse(
+      new Uint8Array([ModbusFunctionCode.DEBUG_GET_DEVICE_ID, ModbusDebugResponse.LIC_UNSUPPORTED]),
+    )
+    expect(result.success).toBe(false)
+    expect(result.unsupported).toBe(true)
   })
 
   it('flags too-short buffer', () => {
@@ -416,7 +474,7 @@ describe('buildGetDeviceIdRequest / parseGetDeviceIdResponse', () => {
     expect(result.error).toBe('ERROR_OUT_OF_BOUNDS')
   })
 
-  it('flags a missing id_len byte', () => {
+  it('flags a missing count byte', () => {
     const result = parseGetDeviceIdResponse(
       new Uint8Array([ModbusFunctionCode.DEBUG_GET_DEVICE_ID, ModbusDebugResponse.SUCCESS]),
     )
@@ -424,11 +482,34 @@ describe('buildGetDeviceIdRequest / parseGetDeviceIdResponse', () => {
     expect(result.error).toMatch(/at least 3/)
   })
 
-  it('flags truncated id bytes', () => {
-    const buf = new Uint8Array([ModbusFunctionCode.DEBUG_GET_DEVICE_ID, ModbusDebugResponse.SUCCESS, 0x04, 0x0a, 0x0b])
+  it('flags truncated source bytes', () => {
+    const buf = new Uint8Array([
+      ModbusFunctionCode.DEBUG_GET_DEVICE_ID,
+      ModbusDebugResponse.SUCCESS,
+      0x01,
+      0x01,
+      0x04,
+      0x0a,
+      0x0b,
+    ])
     const result = parseGetDeviceIdResponse(buf)
     expect(result.success).toBe(false)
-    expect(result.error).toMatch(/Incomplete identity data/)
+    expect(result.error).toMatch(/Incomplete identity source 1 of 1/)
+  })
+
+  it('flags a missing source header', () => {
+    const buf = new Uint8Array([
+      ModbusFunctionCode.DEBUG_GET_DEVICE_ID,
+      ModbusDebugResponse.SUCCESS,
+      0x02,
+      0x01,
+      0x01,
+      0x0a,
+      0x02,
+    ])
+    const result = parseGetDeviceIdResponse(buf)
+    expect(result.success).toBe(false)
+    expect(result.error).toMatch(/Incomplete identity source 2 of 2/)
   })
 })
 
@@ -614,13 +695,13 @@ describe('parseReadLicenseResponse', () => {
   })
 })
 
-describe('FC 0x4e — task statistics', () => {
+describe('FC 0x64 — task statistics', () => {
   // A page as the firmware encodes it (plc_rtos_encode_stats, version 2).
   type Task = { name: string; values: number[] }
   const u32 = (value: number): number[] => [value >>> 24, (value >>> 16) & 0xff, (value >>> 8) & 0xff, value & 0xff]
   const page = (total: number, first: number, tasks: Task[], tail = [0x1000, 0x3d440, 0x3d324, 10_000, 250]) =>
     Uint8Array.from([
-      0x4e,
+      0x64,
       0x7e,
       2,
       total,
@@ -640,8 +721,8 @@ describe('FC 0x4e — task statistics', () => {
   const task = (n: number): Task => ({ name: `T${n}`, values: [n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 10_000] })
 
   it('asks from a task index, and for a new window after it', () => {
-    expect(Array.from(buildGetTaskStatsRequest())).toEqual([0x4e, 0, 0])
-    expect(Array.from(buildGetTaskStatsRequest(3, true))).toEqual([0x4e, 1, 3])
+    expect(Array.from(buildGetTaskStatsRequest())).toEqual([0x64, 0, 0])
+    expect(Array.from(buildGetTaskStatsRequest(3, true))).toEqual([0x64, 1, 3])
   })
 
   it('reads a page: its tasks, the services and the board totals', () => {
@@ -680,9 +761,9 @@ describe('FC 0x4e — task statistics', () => {
       return page(all.length, first, all.slice(first, first + 3))
     }, true)
     expect(requests).toEqual([
-      [0x4e, 1, 0],
-      [0x4e, 1, 3],
-      [0x4e, 1, 6],
+      [0x64, 1, 0],
+      [0x64, 1, 3],
+      [0x64, 1, 6],
     ])
     expect(result.success).toBe(true)
     expect(result.stats?.tasks.map((entry) => entry.name)).toEqual(['T0', 'T1', 'T2', 'T3', 'T4', 'T5', 'T6'])
@@ -694,7 +775,7 @@ describe('FC 0x4e — task statistics', () => {
     expect(outOfOrder).toEqual({ success: false, error: 'Task statistics out of order' })
     const empty = await readTaskStats(async () => page(4, 0, []))
     expect(empty).toEqual({ success: false, error: 'A task name does not fit the reply frame' })
-    const refused = await readTaskStats(async () => Uint8Array.from([0xce, 0x01]))
+    const refused = await readTaskStats(async () => Uint8Array.from([0xe4, 0x01]))
     expect(refused).toMatchObject({ success: false, unsupported: true })
     const noTasks = await readTaskStats(async () => page(0, 0, []))
     expect(noTasks).toMatchObject({ success: true, stats: { tasks: [] } })
@@ -708,11 +789,11 @@ describe('FC 0x4e — task statistics', () => {
   })
 
   it('says a board that does not know the code is not in RTOS mode', () => {
-    expect(parseGetTaskStatsPage(Uint8Array.from([0xce, 0x01]))).toMatchObject({
+    expect(parseGetTaskStatsPage(Uint8Array.from([0xe4, 0x01]))).toMatchObject({
       success: false,
       unsupported: true,
     })
-    expect(parseGetTaskStatsPage(Uint8Array.from([0xce, 0x04]))).not.toHaveProperty('unsupported')
+    expect(parseGetTaskStatsPage(Uint8Array.from([0xe4, 0x04]))).not.toHaveProperty('unsupported')
   })
 
   it('tells a serial link how long the reply is, from as much as has arrived', () => {
@@ -721,8 +802,8 @@ describe('FC 0x4e — task statistics', () => {
     expect(taskStatsPduLength(reply.subarray(0, 30))).toBeNull()
     expect(taskStatsPduLength(reply.subarray(0, 5))).toBeNull()
     expect(taskStatsPduLength(reply.subarray(0, 1))).toBeNull()
-    expect(taskStatsPduLength(Uint8Array.from([0xce, 0x01]))).toBe(2)
-    expect(taskStatsPduLength(Uint8Array.from([0x4e, 0x82]))).toBe(2)
+    expect(taskStatsPduLength(Uint8Array.from([0xe4, 0x01]))).toBe(2)
+    expect(taskStatsPduLength(Uint8Array.from([0x64, 0x82]))).toBe(2)
   })
 
   it('refuses a truncated reply, another version, or another code', () => {
@@ -734,15 +815,15 @@ describe('FC 0x4e — task statistics', () => {
     older[2] = 1
     expect(parseGetTaskStatsPage(older)).toMatchObject({ error: expect.stringMatching(/version 1 is not supported/) })
     expect(parseGetTaskStatsPage(Uint8Array.from([0x46, 0x7e]))).toMatchObject({ error: 'Function code mismatch' })
-    expect(parseGetTaskStatsPage(Uint8Array.from([0x4e, 0x81])).success).toBe(false)
-    expect(parseGetTaskStatsPage(Uint8Array.from([0x4e])).success).toBe(false)
+    expect(parseGetTaskStatsPage(Uint8Array.from([0x64, 0x81])).success).toBe(false)
+    expect(parseGetTaskStatsPage(Uint8Array.from([0x64])).success).toBe(false)
   })
 
   // Version 3 adds, after each task's twelve values, the core it runs on and the
   // core the project set (0xFF = Auto). Firmware built before it sends version 2.
   const pageV3 = (total: number, first: number, tasks: (Task & { core: number; wanted: number })[]) =>
     Uint8Array.from([
-      0x4e,
+      0x64,
       0x7e,
       3,
       total,
@@ -792,7 +873,7 @@ describe('FC 0x4e — task statistics', () => {
     tasks: (Task & { flags: number; stuckCount: number; stack: number })[],
   ) =>
     Uint8Array.from([
-      0x4e,
+      0x64,
       0x7e,
       4,
       total,
@@ -842,5 +923,46 @@ describe('FC 0x4e — task statistics', () => {
     const result = parseGetTaskStatsPage(page(1, 0, [main]))
     expect(result.success && result.page.stats.tasks[0].stackBytes).toBeUndefined()
     expect(result.success && result.page.stats.tasks[0].stopsOnStuck).toBeUndefined()
+  })
+})
+
+describe('buildProvisionBoardIdRequest / parseProvisionBoardIdResponse', () => {
+  const ID = Uint8Array.from({ length: 16 }, (_, i) => i + 1)
+  const reply = (status: number) => Uint8Array.from([ModbusFunctionCode.PROVISION_BOARD_ID, status])
+
+  it('builds [0x4E][id:16]', () => {
+    const pdu = buildProvisionBoardIdRequest(ID)
+    expect(pdu.length).toBe(17)
+    expect(pdu[0]).toBe(0x4e)
+    expect(Array.from(pdu.subarray(1))).toEqual(Array.from(ID))
+  })
+
+  it('refuses an ID that is not 16 bytes', () => {
+    expect(() => buildProvisionBoardIdRequest(new Uint8Array(15))).toThrow(/16 bytes/)
+    expect(() => buildProvisionBoardIdRequest(new Uint8Array(17))).toThrow(/16 bytes/)
+  })
+
+  it('maps SUCCESS to stored', () => {
+    expect(parseProvisionBoardIdResponse(reply(ModbusDebugResponse.SUCCESS))).toEqual({ success: true, status: 0x7e })
+  })
+
+  it('maps BOARD_ID_TAKEN and LIC_UNSUPPORTED to device states', () => {
+    expect(parseProvisionBoardIdResponse(reply(0x88))).toEqual({ success: true, status: 0x88, taken: true })
+    expect(parseProvisionBoardIdResponse(reply(0x85))).toEqual({ success: true, status: 0x85, unsupported: true })
+  })
+
+  it('maps LIC_CORRUPT to a refused ID and other codes to an error', () => {
+    const invalid = parseProvisionBoardIdResponse(reply(ModbusDebugResponse.LIC_CORRUPT))
+    expect(invalid).toMatchObject({ success: false, status: 0x84, error: expect.stringMatching(/invalid/) as string })
+    const io = parseProvisionBoardIdResponse(reply(ModbusDebugResponse.ERROR_OUT_OF_MEMORY))
+    expect(io).toMatchObject({ success: false, error: 'ERROR_OUT_OF_MEMORY' })
+  })
+
+  it('rejects a short frame and a foreign function code', () => {
+    expect(parseProvisionBoardIdResponse(Uint8Array.from([0x4e]))).toMatchObject({ success: false })
+    expect(parseProvisionBoardIdResponse(Uint8Array.from([0x49, 0x7e]))).toEqual({
+      success: false,
+      error: 'Function code mismatch',
+    })
   })
 })

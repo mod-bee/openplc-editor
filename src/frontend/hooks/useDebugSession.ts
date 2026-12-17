@@ -12,8 +12,9 @@
 
 import { useCallback, useRef } from 'react'
 
-import type { DebugTreeNode, FbInstanceInfo } from '../../middleware/shared/ports/types'
+import type { DebugEnumMember, DebugTreeNode, FbInstanceInfo } from '../../middleware/shared/ports/types'
 import { useDebugger } from '../../middleware/shared/providers'
+import { projectLibraryNames } from '../../middleware/shared/utils/library/project-libraries'
 import { useOpenPLCStore, useOpenPLCStoreApi } from '../store'
 import { parseDebugMap } from '../utils/debug-parser'
 import {
@@ -23,6 +24,7 @@ import {
   deriveVariableIndexMap,
 } from '../utils/debugger-session'
 import { clearDebugLeafAccess, registerDebugLeafAccess } from '../utils/inout-force'
+import { projectSystemLibraries } from '../utils/stlib-to-system-library'
 import { encodeForceValue } from '../utils/variable-sizes'
 
 export interface UseDebugSessionReturn {
@@ -113,7 +115,10 @@ export function useDebugSession(): UseDebugSessionReturn {
           instances,
           entriesForTree,
           { ...project.data, pous: debugPous },
-          store.getState().libraries.system,
+          projectSystemLibraries(
+            store.getState().libraries.system,
+            projectLibraryNames(store.getState().bundledLibraryNames, store.getState().enabledLibraries),
+          ),
         )
         treeMap = treeResult.treeMap
 
@@ -227,13 +232,12 @@ export function useDebugSession(): UseDebugSessionReturn {
       force: boolean,
       value?: string,
       type?: string,
-      enumValues?: string[],
-      enumCodes?: number[],
+      enumValues?: DebugEnumMember[],
     ): Promise<boolean> => {
       let valueBuffer: Uint8Array | undefined
       if (force) {
         try {
-          valueBuffer = encodeForceValue(value ?? '0', type ?? 'BOOL', enumValues, enumCodes)
+          valueBuffer = encodeForceValue(value ?? '0', type ?? 'BOOL', enumValues)
         } catch (err) {
           consoleActions.addLog({
             level: 'error',

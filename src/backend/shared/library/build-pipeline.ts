@@ -32,6 +32,7 @@ import type { PLCProject, PLCProjectData } from '@root/backend/shared/types/PLC/
 import { checkPathId } from '@root/backend/shared/utils/path-safety'
 import { type KnownPou, splitProgramSt } from '@root/backend/shared/utils/PLC/split-program-st'
 import type { LibraryVerifyTarget } from '@root/middleware/shared/ports/library-build-port'
+import { hmiFixedDrawCalls } from '@root/middleware/shared/utils/hmi/widget-draw-checks'
 import { parseVerifyTarget } from '@root/middleware/shared/utils/library/manifest-build-block'
 
 import { compileStlib, type CompileStlibError, type CompileStlibSource } from './compile-stlib'
@@ -45,7 +46,9 @@ import { compileStlib, type CompileStlibError, type CompileStlibSource } from '.
  * manifest the build can consume, or a list of validation errors
  * suitable for surfacing in the editor console.
  */
-export type ManifestParseResult = { ok: true; manifest: LibraryBuildManifest } | { ok: false; errors: string[] }
+export type ManifestParseResult =
+  | { ok: true; manifest: LibraryBuildManifest & { verifyTarget: LibraryVerifyTarget } }
+  | { ok: false; errors: string[] }
 
 /**
  * Narrow surface of the strucpp library manifest that the build
@@ -58,8 +61,9 @@ export interface LibraryBuildManifest {
   version: string
   namespace: string
   /** Toolchain the library is verified with, from the manifest's `build`
-   *  block.  Defaults to `{ mode: 'arduino' }` when the block is absent. */
-  verifyTarget: LibraryVerifyTarget
+   *  block.  Defaults to `{ mode: 'arduino' }` (`DEFAULT_VERIFY_TARGET`) when
+   *  the block, or this field, is absent. */
+  verifyTarget?: LibraryVerifyTarget
   /** Whatever else was in the JSON.  Forwarded to strucpp's
    *  compileStlib via the spread in `composeStlibInputs`, so
    *  upstream additions don't require an editor change. */
@@ -303,16 +307,17 @@ export interface LibraryBuildResult {
  *     `manifest.functions[]` / `functionBlocks[]` / `types[]` entry
  *     so authors don't have to duplicate help text in `library.json`.
  *
- *   - `dependencyArchives` — full strucpp archives of every library
- *     the project enables, loaded from disk by the Electron bridge.
+ *   - `dependencyArchives` — full strucpp archives of the libraries
+ *     the project uses (bundled and listed), loaded by the platform.
  *     Passed to `compileStlib` so cross-library symbol resolution
  *     works (a library that uses an OSCAT FB needs OSCAT's archive
- *     visible during compile).  Opaque shape — strucpp owns it.
+ *     visible during compile).  Opaque shape — strucpp owns it, and
+ *     records in the archive's `dependencies` those the code uses.
  *
  *   - `dependencyRefs` — `{name, version}` tuples mirroring the
  *     project's `libraries` field.  Written verbatim onto the
- *     archive's `dependencies` array so consumers can resolve
- *     transitive deps without re-reading every archive on disk.
+ *     archive's `dependencies` array, replacing what strucpp records,
+ *     so consumers resolve each dependency at the version it was built with.
  */
 /**
  * One native (C/C++, Python) library source, exactly as the author wrote it.
@@ -360,6 +365,8 @@ export interface LibraryResource {
 
 export interface LibraryBuildAux {
   pouDocs?: Record<string, string>
+  /** HMI widget blocks of the library project, each a whole `FUNCTION_BLOCK` source named after its block. */
+  widgetSources?: ReadonlyArray<{ name: string; source: string }>
   dependencyArchives?: unknown[]
   dependencyRefs?: Array<{ name: string; version: string }>
   /** Verbatim C/C++ and Python sources from the library's project,
@@ -371,6 +378,27 @@ export interface LibraryBuildAux {
    *  archive's `resources` field for the consumer to materialise. */
   resources?: LibraryResource[]
   declaredGlobals?: string[]
+}
+
+/** A header `library.json` declares: a bare name, or a name with the API version the library's code calls. */
+type DeclaredHeader = string | { name: string; version?: string }
+
+const isDeclaredHeader = (value: unknown): value is DeclaredHeader =>
+  typeof value === 'string' ||
+  (typeof value === 'object' &&
+    value !== null &&
+    'name' in value &&
+    typeof value.name === 'string' &&
+    (!('version' in value) || typeof value.version === 'string'))
+
+/**
+ * The headers the library's own `{external}` code includes, as `library.json` declares them (`headers`), in
+ * `compileStlib`'s form; undefined when it declares none.
+ */
+function declaredHeaders(manifest: LibraryBuildManifest): Array<{ name: string; version?: string }> | undefined {
+  const { headers } = manifest.extra
+  if (!Array.isArray(headers) || headers.length === 0) return undefined
+  return headers.filter(isDeclaredHeader).map((h) => (typeof h === 'string' ? { name: h } : h))
 }
 
 /**
@@ -449,7 +477,8 @@ export function libraryBuildFromTranspiledSt(
   // recovers each block's interface from its ST header and emits no chunk.
   const hasRealSources = sources.some((s) => s.fileName !== GLOBALS_SPLIT_FILENAME)
   const nativeSources = aux?.nativeSources ?? []
-  if (!hasRealSources && nativeSources.length === 0) {
+  const widgetSources = (aux?.widgetSources ?? []).map((w) => ({ fileName: `${w.name}.st`, source: w.source }))
+  if (!hasRealSources && nativeSources.length === 0 && widgetSources.length === 0) {
     return {
       success: false,
       errors: [
@@ -461,15 +490,20 @@ export function libraryBuildFromTranspiledSt(
     }
   }
 
+  const drawErrors = (aux?.widgetSources ?? []).flatMap((w) =>
+    hmiFixedDrawCalls(w.source).map((f) => ({ message: f.message, line: f.line, file: `${w.name}.st` })),
+  )
+  if (drawErrors.length > 0) return { success: false, errors: drawErrors }
+
+  const headers = declaredHeaders(manifest)
   // Native sources ride in the same input array; strucpp routes on the file
   // extension.  Appended after the ST so `sourceFiles` ordering stays stable.
-  const compileRes = compileStlib([...sources, ...nativeSources.map((n) => ({ ...n }))], {
+  const compileRes = compileStlib([...sources, ...widgetSources, ...nativeSources.map((n) => ({ ...n }))], {
     name: manifest.name,
     version: manifest.version,
     namespace: manifest.namespace,
-    ...(aux?.dependencyArchives && aux.dependencyArchives.length > 0
-      ? { dependencies: aux.dependencyArchives as never }
-      : {}),
+    ...(headers ? { headers } : {}),
+    ...(aux?.dependencyArchives && aux.dependencyArchives.length > 0 ? { dependencies: aux.dependencyArchives } : {}),
   })
 
   // Post-process the resulting archive with metadata strucpp's
@@ -552,6 +586,7 @@ function undeclaredExports(
   const declaredFunctionBlocks = new Set([
     ...knownPous.filter((pou) => pou.kind === 'FUNCTION_BLOCK').map((pou) => pou.name.toLowerCase()),
     ...(aux?.nativeSources ?? []).map((n) => nativeStem(n.fileName).toLowerCase()),
+    ...(aux?.widgetSources ?? []).map((w) => w.name.toLowerCase()),
   ])
   const declaredGlobals = new Set((aux?.declaredGlobals ?? []).map((name) => name.toLowerCase()))
 
@@ -589,7 +624,6 @@ function undeclaredExports(
  *   - `manifest.functions[i].documentation` / functionBlocks /
  *     types from the editor's POU "Description" fields, matched
  *     case-insensitively by name.
- *   - `dependencies` from the project's enabled-libraries list.
  */
 function decorateArchive(archive: unknown, manifest: LibraryBuildManifest, aux: LibraryBuildAux | undefined): void {
   const arch = archive as {

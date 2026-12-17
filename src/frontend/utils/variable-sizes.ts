@@ -1,4 +1,4 @@
-import type { PLCVariable } from '../../middleware/shared/ports/types'
+import type { DebugEnumMember, PLCVariable } from '../../middleware/shared/ports/types'
 import { parseDurationLiteral } from './iec-duration'
 import {
   DEFAULT_STRING_LENGTH,
@@ -12,7 +12,7 @@ import {
  * The FC 0x43/0x44 watch window and the FC 0x42 write payload for STRING /
  * WSTRING, in code units: one length byte + 126 units. A string of any declared
  * length is polled through this window; a longer value is read whole with
- * FC 0x4F (`backend/shared/debug/debug-text.ts`). Every consumer reads it from here.
+ * FC 0x65 (`backend/shared/debug/debug-text.ts`). Every consumer reads it from here.
  */
 export const DEBUG_STRING_CAP = 126
 
@@ -192,7 +192,7 @@ function wireSizeFor(meta: IECTypeMetadata): number {
 
 /**
  * For a STRING / WSTRING that may hold more than the 126-unit debug window,
- * how to read it whole (FC 0x4F); null for any other type. `cap` is the
+ * how to read it whole (FC 0x65); null for any other type. `cap` is the
  * compiler's declared length when known, else the length written in the type.
  */
 export function longTextReadOf(typeName: string, cap?: number): { wide: boolean } | null {
@@ -235,7 +235,7 @@ const windowFullMark = (length: number): { windowFull?: true } =>
 
 /**
  * A decoded wire value. `windowFull`: a STRING / WSTRING that filled the
- * 126-unit window, so the value may be longer (read it whole with FC 0x4F).
+ * 126-unit window, so the value may be longer (read it whole with FC 0x65).
  */
 export interface DecodedWireValue {
   value: string
@@ -332,29 +332,23 @@ export function parseValueByTypeName(data: Uint8Array, offset: number, typeName:
  * For enum-typed leaves, pass `enumValues`. The function matches the
  * input against member names (case-insensitive) first, falls back to
  * integer parsing so power users can still type a number, and emits
- * the underlying INT bytes either way. For a data type with named values,
- * pass `enumCodes` too: a name is sent as its value rather than its position.
+ * the bytes of the member's declared value either way.
  */
-export function encodeForceValue(
-  input: string,
-  typeName: string,
-  enumValues?: string[],
-  enumCodes?: number[],
-): Uint8Array {
+export function encodeForceValue(input: string, typeName: string, enumValues?: DebugEnumMember[]): Uint8Array {
   const trimmed = input.trim()
 
-  // Enum: name → index (or its named value), with numeric fallback.
   let numericInput = trimmed
   if (enumValues && enumValues.length > 0) {
-    const idx = enumValues.findIndex((name) => name.toLowerCase() === trimmed.toLowerCase())
-    if (idx >= 0) {
-      const code = enumCodes !== undefined ? enumCodes[idx] : idx
-      if (code === undefined || !Number.isFinite(code)) {
+    const member = enumValues.find(({ name }) => name.toLowerCase() === trimmed.toLowerCase())
+    if (member) {
+      if (!Number.isFinite(member.value)) {
         throw new Error(`The value of "${trimmed}" is not a number this editor can read; force it as a number.`)
       }
-      numericInput = String(code)
+      numericInput = String(member.value)
     } else if (!/^-?\d+$/.test(trimmed)) {
-      throw new Error(`Unknown enum member: "${trimmed}". Expected one of: ${enumValues.join(', ')}`)
+      throw new Error(
+        `Unknown enum member: "${trimmed}". Expected one of: ${enumValues.map(({ name }) => name).join(', ')}`,
+      )
     }
   }
 

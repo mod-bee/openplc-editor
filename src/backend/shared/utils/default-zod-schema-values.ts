@@ -6,23 +6,28 @@ import {
   ZodBoolean,
   ZodDefault,
   ZodDiscriminatedUnion,
-  ZodEffects,
   ZodEnum,
   ZodLiteral,
   ZodNullable,
   ZodNumber,
   ZodObject,
   ZodOptional,
+  ZodPipe,
   ZodRecord,
   ZodString,
+  ZodTransform,
   ZodTuple,
   ZodTypeAny,
   ZodUnion,
 } from 'zod'
 
-/** A field an object may leave out: `.optional()`, also under a preprocess or refinement. */
+/** The value schema of a pipe: its output, or its input when the output is a `.transform()`. */
+const pipedSchema = (schema: ZodPipe): ZodTypeAny =>
+  (schema.out instanceof ZodTransform ? schema.in : schema.out) as ZodTypeAny
+
+/** A field an object may leave out: `.optional()`, also under a preprocess or a transform. */
 const isOptionalField = (schema: ZodTypeAny): boolean =>
-  schema instanceof ZodOptional || (schema instanceof ZodEffects && isOptionalField(schema.innerType() as ZodTypeAny))
+  schema instanceof ZodOptional || (schema instanceof ZodPipe && isOptionalField(pipedSchema(schema)))
 
 export const getDefaultSchemaValues = (schema: ZodTypeAny): unknown => {
   if (schema instanceof ZodDefault) {
@@ -30,7 +35,7 @@ export const getDefaultSchemaValues = (schema: ZodTypeAny): unknown => {
     if (innerType instanceof ZodObject) {
       return getDefaultSchemaValues(innerType)
     }
-    return schema._def.defaultValue()
+    return schema._def.defaultValue
   }
   if (schema instanceof ZodObject) {
     const shape = schema.shape
@@ -48,13 +53,13 @@ export const getDefaultSchemaValues = (schema: ZodTypeAny): unknown => {
   if (schema instanceof ZodNumber) return 0
   if (schema instanceof ZodBoolean) return false
   if (schema instanceof ZodEnum) return schema.options[0]
-  if (schema instanceof ZodLiteral) return schema._def.value
+  if (schema instanceof ZodLiteral) return schema.value
   if (schema instanceof ZodRecord) return {}
   if (schema instanceof ZodNullable) return null
   if (schema instanceof ZodOptional) return getDefaultSchemaValues(schema._def.innerType as ZodTypeAny)
   if (schema instanceof ZodUnion) return getDefaultSchemaValues(schema._def.options[0] as ZodTypeAny)
   if (schema instanceof ZodDiscriminatedUnion) return getDefaultSchemaValues(schema._def.options[0] as ZodTypeAny)
-  if (schema instanceof ZodEffects) return getDefaultSchemaValues(schema.innerType() as ZodTypeAny)
-  if (schema instanceof ZodTuple) return (schema.items as ZodTypeAny[]).map(getDefaultSchemaValues)
+  if (schema instanceof ZodPipe) return getDefaultSchemaValues(pipedSchema(schema))
+  if (schema instanceof ZodTuple) return (schema._def.items as ZodTypeAny[]).map(getDefaultSchemaValues)
   return null
 }

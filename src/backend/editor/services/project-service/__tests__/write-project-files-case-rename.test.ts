@@ -31,6 +31,7 @@ const files = (overrides: Partial<WriteProjectFiles>): WriteProjectFiles => ({
   serverFiles: [],
   remoteDeviceFiles: [],
   dataTypeFiles: [],
+  hmiFiles: [],
   deletions: [],
   ...overrides,
 })
@@ -43,6 +44,19 @@ describe('ProjectService.writeProjectFiles: a rename only in case', () => {
     const result = await service().writeProjectFiles(files({ deletions: ['pous/programs/main.st'] }))
     expect(result.success).toBe(true)
     expect(readdirSync(join(dir, 'pous', 'programs'))).toEqual(['Main.st'])
+  })
+
+  it('removes the old file of an HMI screen renamed only in case', async () => {
+    mkdirSync(join(dir, 'hmi'), { recursive: true })
+    writeFileSync(join(dir, 'hmi', 'overview.st'), 'old')
+    const result = await service().writeProjectFiles(
+      files({
+        hmiFiles: [{ relativePath: 'hmi/Overview.st', content: 'new' }],
+        deletions: ['hmi/overview.st'],
+      }),
+    )
+    expect(result.success).toBe(true)
+    expect(readdirSync(join(dir, 'hmi'))).toEqual(['Overview.st'])
   })
 
   it('never deletes a path the same save writes', async () => {

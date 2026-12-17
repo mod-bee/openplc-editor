@@ -10,6 +10,7 @@ const createSearchSlice: StateCreator<SearchSlice, [], [], SearchSlice> = (setSt
   regularExpression: false,
   revealTarget: null,
   xrefRequest: null,
+  revealRequestId: 0,
 
   searchActions: {
     setSearchQuery: (searchQuery) => {
@@ -94,6 +95,8 @@ const createSearchSlice: StateCreator<SearchSlice, [], [], SearchSlice> = (setSt
         }),
       )
     },
+
+    requestReveal: () => setState((state) => ({ revealRequestId: state.revealRequestId + 1 })),
   },
 })
 

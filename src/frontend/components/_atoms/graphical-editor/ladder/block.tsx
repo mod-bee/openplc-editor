@@ -1,12 +1,20 @@
 import type { SystemLibrary } from '@root/middleware/shared/ports/library-types'
+import {
+  type LabelBox,
+  LADDER_TYPOGRAPHY,
+  pouLabelSource,
+  relayoutRung,
+  textWidthPx,
+} from '@root/middleware/shared/utils/ladder-layout'
 import { useStore } from '@xyflow/react'
-import { FocusEvent, memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { v4 as uuidv4 } from 'uuid'
 
 import type { PLCVariable } from '../../../../../middleware/shared/ports'
 import { PLCPou } from '../../../../../middleware/shared/ports'
 import { RefreshIcon } from '../../../../assets/icons/interface/Refresh'
-import { REVEAL_HIGHLIGHT, useRevealedPin, useRevealHighlight } from '../../../../hooks/use-reveal-highlight'
+import { useIsDebuggerVisible } from '../../../../hooks/use-debug-value'
+import { useRevealedPin, useRevealHighlight } from '../../../../hooks/use-reveal-highlight'
 import { isBlockInstanceInScope } from '../../../../services/graphical-scope'
 import { useOpenPLCStore, useOpenPLCStoreApi } from '../../../../store'
 import { LibraryState } from '../../../../store/slices/library'
@@ -20,25 +28,18 @@ import { resolveMethodBox } from '../../../../utils/PLC/block-variant'
 import { findLibraryPou } from '../../../../utils/PLC/library-block-divergence'
 import { toast } from '../../../_features/[app]/toast/use-toast'
 import { useBoundEditorModel, useBoundPou } from '../../../_features/[workspace]/editor/graphical/active-context'
-import { updateDiagramElementsPosition } from '../../../_molecules/graphical-editor/ladder/rung/ladder-utils/elements/diagram'
 import { reconcileBranchesIfNeeded } from '../../../_molecules/graphical-editor/ladder/rung/ladder-utils/elements/handle-branch'
-import { HighlightedTextArea } from '../../highlighted-textarea'
-import { InputWithRef } from '../../input'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../../tooltip'
 import { BlockPinDebugBadges } from '../block-pin-debug-badges'
-import { EdgePinMarker, pinEdge } from '../edge-pin-marker'
-import { InOutPinMarker } from '../in-out-pin-marker'
-import { BlockVariant as newBlockVariant } from '../types/block'
-import {
-  blockInputVariables,
-  blockOutputVariables,
-  getBlockDocumentation,
-  getVariableRestrictionType,
-  inOutVariableNames,
-} from '../utils'
+import { pinEdge } from '../edge-pin-marker'
+import type { BlockVariant as newBlockVariant } from '../types/block'
+import { getBlockDocumentation, getVariableRestrictionType, inOutVariableNames } from '../utils'
 import { XrefContextMenu } from '../xref-menu-items'
+import { LadderBlockVisual, standaloneBlockLayout } from './block-visual'
 import { buildBlockNode } from './buildNodes'
-import { CustomHandle } from './handle'
+import { CustomHandle, ladderHandleStyle } from './handle'
+import { LadderNameField, LadderTextLayer } from './ladder-text'
+import { LADDER_ERROR_COLOUR, useLadderBlockPowered, useLadderNodeView, useLadderThemePalette } from './rung-view'
 import { getLadderPouVariablesRungNodeAndEdges } from './utils'
 import {
   DEFAULT_BLOCK_CONNECTOR_Y,
@@ -57,6 +58,71 @@ import type {
 
 export type { BlockNode, BlockNodeData, BlockVariant } from './utils/types'
 
+/** Left edge of a label's text, from its anchor. */
+const labelLeft = (label: LabelBox): number => {
+  const width = textWidthPx(label.text, label.sizePx)
+  if (label.anchor === 'start') return label.x
+  return label.anchor === 'end' ? label.x - width : label.x - width / 2
+}
+
+/**
+ * Marks over a block's pin names: the `>` / `<` of an R_EDGE / F_EDGE input (IEC 61131-3 Table 40) in front of
+ * its name, and the pin a Go to landed on.
+ */
+const BlockPinMarks = ({
+  pins,
+  variables,
+  fill,
+  revealedPin,
+  revealPulsing,
+}: {
+  pins: readonly LabelBox[]
+  variables: ReadonlyArray<{ name: string; edge?: string }>
+  fill: string
+  revealedPin: string | undefined
+  revealPulsing: boolean
+}) => (
+  <LadderTextLayer>
+    {pins.map((pin) => {
+      const edge = pin.anchor === 'start' ? pinEdge(variables, pin.text) : undefined
+      const revealed = revealedPin !== undefined && pin.text.toUpperCase() === revealedPin
+      if (!revealed && edge === undefined) return null
+      return (
+        <g key={`${pin.anchor}-${pin.text}`}>
+          {revealed && (
+            <rect
+              className={cn(
+                'fill-amber-300/60 stroke-amber-500 dark:fill-amber-500/40',
+                revealPulsing && 'animate-pulse',
+              )}
+              strokeWidth={1.5}
+              rx={2}
+              x={labelLeft(pin) - 2}
+              y={pin.y - pin.sizePx * 0.85 - 1}
+              width={textWidthPx(pin.text, pin.sizePx) + 4}
+              height={pin.sizePx * 1.1 + 2}
+            />
+          )}
+          {edge !== undefined && (
+            <text
+              x={pin.x - 0.5}
+              y={pin.y}
+              fill={fill}
+              fontFamily={LADDER_TYPOGRAPHY.family}
+              fontSize={pin.sizePx - 2}
+              fontWeight={700}
+              textAnchor='end'
+              aria-label={edge === 'R_EDGE' ? 'rising edge input' : 'falling edge input'}
+            >
+              {edge === 'R_EDGE' ? '>' : '<'}
+            </text>
+          )}
+        </g>
+      )
+    })}
+  </LadderTextLayer>
+)
+
 export const BlockNodeElement = <T extends object>({
   nodeId,
   data,
@@ -66,6 +132,8 @@ export const BlockNodeElement = <T extends object>({
   selected,
   wrongVariable = false,
   scale = 1,
+  energized = false,
+  instance,
 }: {
   nodeId?: string
   data: BlockNodeData<T>
@@ -75,6 +143,9 @@ export const BlockNodeElement = <T extends object>({
   disabled?: boolean
   wrongVariable?: boolean
   scale?: number
+  energized?: boolean
+  /** The instance name drawn above the box, and the editable field that replaces its text. */
+  instance?: { name: string; colour?: string; slot?: (label: LabelBox) => ReactNode }
 }) => {
   const store = useOpenPLCStoreApi()
   const pouName = useBoundPou()
@@ -83,6 +154,9 @@ export const BlockNodeElement = <T extends object>({
   const { setNodes, setEdges, setHandleBranches } = useOpenPLCStore((state) => state.ladderFlowActions)
   const { updateVariable, deleteVariable } = useOpenPLCStore((state) => state.projectActions)
   const pushToHistory = useOpenPLCStore((state) => state.snapshotActions.pushToHistory)
+  const isDebuggerVisible = useIsDebuggerVisible()
+  const view = useLadderNodeView(nodeId ?? '')
+  const themePalette = useLadderThemePalette()
 
   const {
     name: blockName,
@@ -90,43 +164,27 @@ export const BlockNodeElement = <T extends object>({
     type: blockType,
   } = (data.variant as BlockVariant) ?? DEFAULT_BLOCK_TYPE
 
-  const inputConnectors = blockInputVariables(blockVariables).map((variable) => variable.name)
-  const outputConnectors = blockOutputVariables(blockVariables).map((variable) => variable.name)
   const inOutConnectors = inOutVariableNames(blockVariables)
 
-  const [blockNameValue, setBlockNameValue] = useState<string>(blockType === 'generic' ? '' : blockName)
-  const [validBlockNameValue, setValidBlockNameValue] = useState<string>(blockNameValue)
+  const standalone = useMemo(
+    () =>
+      view.geometry === undefined
+        ? standaloneBlockLayout({
+            id: nodeId ?? 'preview',
+            type: 'block',
+            position: { x: 0, y: 0 },
+            data,
+            width,
+            height,
+          })
+        : undefined,
+    [view.geometry, nodeId, data, width, height],
+  )
+  const palette = standalone === undefined ? view.palette : themePalette
+
+  const [typeValue, setTypeValue] = useState<string>('')
+  const [editingType, setEditingType] = useState<boolean>(() => blockType === 'generic' && !disabled)
   const [wrongName, setWrongName] = useState<boolean>(false)
-
-  const inputNameRef = useRef<HTMLInputElement>(null)
-  const [inputNameFocus, setInputNameFocus] = useState<boolean>(true)
-
-  /**
-   * useEffect to focus the name input when the correct block type is selected
-   */
-  useEffect(() => {
-    if (disabled) return
-
-    if (inputNameRef.current) {
-      switch (blockType) {
-        case 'generic':
-          inputNameRef.current.focus()
-          break
-        default:
-          break
-      }
-    }
-  }, [])
-
-  /**
-   * In case the block is disabled, we need to set the block name value to the block name
-   */
-  useEffect(() => {
-    if (disabled) {
-      setBlockNameValue(blockName)
-      return
-    }
-  }, [data])
 
   const resolveLibraryBlock = (blockNameValue: string, libraries: LibraryState['libraries'], pous: PLCPou[]) => {
     const userLibrary = libraries.user.find((lib) => lib.name.toLowerCase() === blockNameValue.toLowerCase())
@@ -169,9 +227,7 @@ export const BlockNodeElement = <T extends object>({
     }
   }
 
-  const handleNameInputOnBlur = () => {
-    setInputNameFocus(false)
-
+  const handleTypeCommit = (blockNameValue: string) => {
     if (blockNameValue === blockName) {
       return
     }
@@ -193,7 +249,6 @@ export const BlockNodeElement = <T extends object>({
       : resolveLibraryBlock(blockNameValue, libraries, pous)
 
     if (!libraryBlock) {
-      setBlockNameValue(validBlockNameValue)
       toast({ title: 'Invalid name', description: 'The name could not be changed', variant: 'fail' })
       return
     }
@@ -336,14 +391,14 @@ export const BlockNodeElement = <T extends object>({
       newEdges = newEdges.map((e) => (e.id === edge.id ? newEdge : e))
     })
 
-    const { nodes: variableNodes, edges: variableEdges } = updateDiagramElementsPosition(
+    const { nodes: variableNodes, edges: variableEdges } = relayoutRung(
       {
         ...rung,
         nodes: newNodes,
         edges: newEdges,
         ...(reconciledHandleBranches && { handleBranches: reconciledHandleBranches }),
       },
-      [rung.defaultBounds[0], rung.defaultBounds[1]],
+      pouLabelSource(store.getState().project.data, pouName),
     )
 
     const project2 = store.getState().project
@@ -374,80 +429,60 @@ export const BlockNodeElement = <T extends object>({
     setWrongName(false)
   }
 
-  const handleFocusInput = (e: FocusEvent<HTMLInputElement, Element>) => {
-    e.target.select()
-    setValidBlockNameValue(blockNameValue)
-    setInputNameFocus(true)
-  }
-
   // Go to (a search hit, a cross reference) landed on this block: its pin, or the block itself.
   const { pin: revealedPin, pulsing: pinPulsing } = useRevealedPin(nodeId)
   const { revealed: blockRevealed, pulsing: blockPulsing } = useRevealHighlight(nodeId)
-  const pinMark = (connector: string) =>
-    revealedPin !== undefined && connector.toUpperCase() === revealedPin
-      ? cn(REVEAL_HIGHLIGHT, 'px-0.5', pinPulsing && 'animate-pulse')
-      : undefined
+  const pinLabels = (standalone?.labels ?? view.labels).filter((label) => label.role === 'pinFormal')
 
   return (
     <div
-      className={cn(
-        'relative flex flex-col rounded-md border border-neutral-850 bg-white text-neutral-1000 dark:bg-neutral-900 dark:text-neutral-50',
-        {
-          'hover:border-transparent hover:ring-2 hover:ring-brand': !disabled,
-          'border-transparent ring-1 ring-red-500': wrongVariable || wrongName,
-          'border-transparent ring-2 ring-brand': selected,
-          // Go to the block's call (no pin to mark): the block in amber.
-          'border-transparent ring-2 ring-amber-500': blockRevealed && !revealedPin,
-          'animate-pulse': blockRevealed && !revealedPin && blockPulsing,
-        },
-      )}
-      style={{
-        width: width,
-        height: height,
-        transform: `scale(${scale})`,
-      }}
+      className={cn('relative w-fit rounded-[2px]', {
+        // Go to the block's call (no pin to mark): the block in amber.
+        'ring-2 ring-amber-500': blockRevealed && !revealedPin,
+        'animate-pulse': blockRevealed && !revealedPin && blockPulsing,
+      })}
+      style={{ transform: `scale(${scale})`, transformOrigin: 'center' }}
     >
-      <InputWithRef
-        id={`block-input-name${nodeId ? `-${nodeId}` : ''}`}
-        value={blockNameValue}
-        onChange={(e) => setBlockNameValue(e.target.value)}
-        maxLength={20}
-        placeholder='???'
-        className='w-full bg-transparent p-1 text-center text-xs outline-none'
-        disabled={disabled}
-        onFocus={handleFocusInput}
-        onBlur={() => inputNameFocus && handleNameInputOnBlur()}
-        onKeyDown={(e) => e.key === 'Enter' && inputNameRef.current?.blur()}
-        ref={inputNameRef}
+      <LadderBlockVisual
+        nodeId={nodeId ?? 'preview'}
+        width={standalone?.width ?? width}
+        height={standalone?.height ?? height}
+        labels={standalone?.labels ?? view.labels}
+        palette={palette}
+        typeName={blockType === 'generic' ? '' : blockName}
+        instanceName={instance?.name ?? ''}
+        showInstance={instance !== undefined}
+        instanceColour={instance?.colour}
+        inOutPins={inOutConnectors}
+        borderColour={energized ? palette.on : palette.wire}
+        energized={energized}
+        selected={selected}
+        invalid={wrongVariable || wrongName}
+        interactive={!disabled}
+        instanceSlot={instance?.slot}
+        typeSlot={(label) => (
+          <LadderNameField
+            label={label}
+            text={blockType === 'generic' ? '' : blockName}
+            testId={`ld-block-type-${nodeId ?? 'preview'}`}
+            palette={palette}
+            fill={palette.text}
+            editable={!disabled && !isDebuggerVisible}
+            editing={editingType}
+            onEditingChange={setEditingType}
+            value={typeValue}
+            onValueChange={setTypeValue}
+            onCommit={handleTypeCommit}
+          />
+        )}
       />
-      {/*
-       * Labels are placed from the pin they name, looked up BY ID rather than by position in the
-       * list. The two can disagree: a rung saved before VAR_IN_OUT became input-only still holds
-       * the in-out's output-side pin, so indexing the persisted array by the derived list's index
-       * would draw every real output label one slot too high until the block is updated.
-       */}
-      {inputConnectors.map((connector, index) => {
-        const handle = (data as BasicNodeData).inputHandles?.find((h) => h.id === connector)
-        const top =
-          (handle?.relPosition?.y ?? DEFAULT_BLOCK_CONNECTOR_Y + index * DEFAULT_BLOCK_CONNECTOR_Y_OFFSET) - 10
-        return (
-          <div key={index} className={cn('absolute text-xs', pinMark(connector))} style={{ top, left: 6 }}>
-            <EdgePinMarker edge={pinEdge(blockVariables, connector)} />
-            {connector}
-            {inOutConnectors.has(connector) && <InOutPinMarker />}
-          </div>
-        )
-      })}
-      {outputConnectors.map((connector, index) => {
-        const handle = (data as BasicNodeData).outputHandles?.find((h) => h.id === connector)
-        const top =
-          (handle?.relPosition?.y ?? DEFAULT_BLOCK_CONNECTOR_Y + index * DEFAULT_BLOCK_CONNECTOR_Y_OFFSET) - 10
-        return (
-          <div key={index} className={cn('absolute text-xs', pinMark(connector))} style={{ top, right: 6 }}>
-            {connector}
-          </div>
-        )
-      })}
+      <BlockPinMarks
+        pins={pinLabels}
+        variables={blockVariables}
+        fill={palette.text}
+        revealedPin={revealedPin}
+        revealPulsing={pinPulsing}
+      />
     </div>
   )
 }
@@ -501,12 +536,29 @@ const Block = <T extends object>(block: BlockProps<T>) => {
   } = useOpenPLCStore((state) => state.ladderFlowActions)
   const { type: blockType } = (data.variant as BlockVariant) ?? DEFAULT_BLOCK_TYPE
   const documentation = getBlockDocumentation(data.variant as newBlockVariant)
+  const isDebuggerVisible = useIsDebuggerVisible()
+  const powered = useLadderBlockPowered(id)
+  const { palette } = useLadderNodeView(id)
 
   const [blockVariableValue, setBlockVariableValue] = useState<string>('')
   const [wrongVariable, setWrongVariable] = useState<boolean>(false)
   const [hoveringBlock, setHoveringBlock] = useState(false)
   // Right-click: Find references / Go to declaration for the block's instance.
   const [xrefMenu, setXrefMenu] = useState<{ x: number; y: number } | null>(null)
+  const [editingInstance, setEditingInstance] = useState<boolean>(false)
+
+  const setDraggable = (draggable: (nodeData: Record<string, unknown>) => boolean) => {
+    const { ladderFlows } = store.getState()
+    const { node, rung } = getLadderPouVariablesRungNodeAndEdges(pouName, pous, ladderFlows, { nodeId: id })
+    if (!node || !rung) return
+    updateNode({
+      editorName: pouName,
+      nodeId: node.id,
+      rungId: rung.id,
+      node: { ...node, draggable: draggable(node.data) },
+      transient: true,
+    })
+  }
 
   // Output-side pins this block still carries for an in-out parameter — empty for every rung
   // saved since in-outs became input-only.
@@ -596,16 +648,6 @@ const Block = <T extends object>(block: BlockProps<T>) => {
     [connectedPinKey, data.connectedVariables],
   )
 
-  const inputVariableRef = useRef<
-    HTMLTextAreaElement & {
-      blur: ({ submit }: { submit?: boolean }) => void
-      isFocused: boolean
-    }
-  >(null)
-
-  /**
-   * useEffect to focus the variable input when the correct block type is selected
-   */
   const hasCreatedRef = useRef(false)
 
   useEffect(() => {
@@ -615,32 +657,23 @@ const Block = <T extends object>(block: BlockProps<T>) => {
       return
     }
 
-    if (inputVariableRef.current && !hasCreatedRef.current) {
-      switch (blockType) {
-        case 'method': {
-          // The instance is chosen, never made: the block it belongs to runs from its own call.
-          inputVariableRef.current.focus()
-          hasCreatedRef.current = true
-          return
-        }
-        case 'function-block': {
-          if (!data.variable || data.variable.name === '') {
-            const { project, ladderFlows } = store.getState()
-            const { variables } = getLadderPouVariablesRungNodeAndEdges(pouName, project.data.pous, ladderFlows, {
-              nodeId: id,
-            })
-            const { name, number } = checkVariableName(variables.all, (data.variant as BlockVariant).name.toUpperCase())
+    if (hasCreatedRef.current) return
+    if (blockType === 'method') {
+      // The instance is chosen, never made: the block it belongs to runs from its own call.
+      setEditingInstance(true)
+      hasCreatedRef.current = true
+      return
+    }
+    if (blockType !== 'function-block') return
+    if (!data.variable || data.variable.name === '') {
+      const { project, ladderFlows } = store.getState()
+      const { variables } = getLadderPouVariablesRungNodeAndEdges(pouName, project.data.pous, ladderFlows, {
+        nodeId: id,
+      })
+      const { name, number } = checkVariableName(variables.all, (data.variant as BlockVariant).name.toUpperCase())
 
-            handleSubmitBlockVariableOnTextareaBlur(`${name}${number}`, true)
-            hasCreatedRef.current = true
-            return
-          }
-          inputVariableRef.current.focus()
-          return
-        }
-        default:
-          break
-      }
+      handleSubmitBlockVariableOnTextareaBlur(`${name}${number}`, true)
+      hasCreatedRef.current = true
     }
   }, [store, data])
 
@@ -1026,14 +1059,14 @@ const Block = <T extends object>(block: BlockProps<T>) => {
       newEdges = newEdges.map((e) => (e.id === edge.id ? newEdge : e))
     })
 
-    const { nodes: variableNodes, edges: variableEdges } = updateDiagramElementsPosition(
+    const { nodes: variableNodes, edges: variableEdges } = relayoutRung(
       {
         ...rung,
         nodes: newNodes,
         edges: newEdges,
         ...(reconciledHandleBranches && { handleBranches: reconciledHandleBranches }),
       },
-      [rung.defaultBounds[0], rung.defaultBounds[1]],
+      pouLabelSource(store.getState().project.data, pouName),
     )
 
     setNodes({
@@ -1053,6 +1086,13 @@ const Block = <T extends object>(block: BlockProps<T>) => {
         handleBranches: reconciledHandleBranches,
       })
     }
+  }
+
+  const showsInstance = blockType !== 'function' && blockType !== 'generic'
+  const handleY = (handleId: string): number | undefined => {
+    const handle = data.handles.find((candidate) => candidate.id === handleId)
+    const y: unknown = handle?.relPosition?.y
+    return typeof y === 'number' ? y : undefined
   }
 
   return (
@@ -1089,15 +1129,43 @@ const Block = <T extends object>(block: BlockProps<T>) => {
 
       <TooltipProvider>
         <Tooltip>
-          <TooltipTrigger>
-            <BlockNodeElement
-              nodeId={id}
-              data={data}
-              height={height ?? DEFAULT_BLOCK_HEIGHT}
-              width={width ?? DEFAULT_BLOCK_WIDTH}
-              selected={selected ?? false}
-              wrongVariable={wrongVariable}
-            />
+          <TooltipTrigger asChild>
+            <div>
+              <BlockNodeElement
+                nodeId={id}
+                data={data}
+                height={height ?? DEFAULT_BLOCK_HEIGHT}
+                width={width ?? DEFAULT_BLOCK_WIDTH}
+                selected={selected ?? false}
+                wrongVariable={wrongVariable}
+                energized={isDebuggerVisible && powered}
+                instance={
+                  showsInstance
+                    ? {
+                        name: data.variable?.name ?? '',
+                        colour: wrongVariable ? LADDER_ERROR_COLOUR : undefined,
+                        slot: (label) => (
+                          <LadderNameField
+                            label={label}
+                            text={data.variable?.name ?? ''}
+                            testId={`ld-block-instance-${id}`}
+                            palette={palette}
+                            fill={wrongVariable ? LADDER_ERROR_COLOUR : palette.text}
+                            editable={!isDebuggerVisible}
+                            editing={editingInstance}
+                            onEditingChange={setEditingInstance}
+                            value={blockVariableValue}
+                            onValueChange={setBlockVariableValue}
+                            onCommit={(value) => handleSubmitBlockVariableOnTextareaBlur(value, false)}
+                            onFocus={() => setDraggable(() => false)}
+                            onBlur={() => setDraggable((nodeData) => nodeData.draggable === true)}
+                          />
+                        ),
+                      }
+                    : undefined
+                }
+              />
+            </div>
           </TooltipTrigger>
           {!dragging && blockType !== 'generic' && documentation && (
             <TooltipContent side='right' className='text-xs'>
@@ -1106,71 +1174,11 @@ const Block = <T extends object>(block: BlockProps<T>) => {
           )}
         </Tooltip>
       </TooltipProvider>
-      <div
-        className='absolute -top-[10px]'
-        style={{
-          width: width ?? DEFAULT_BLOCK_WIDTH,
-        }}
-      >
-        {(data.variant as BlockVariant).type !== 'function' && (data.variant as BlockVariant).type !== 'generic' && (
-          <HighlightedTextArea
-            id={`block-input-variable-${id}`}
-            textAreaValue={blockVariableValue}
-            setTextAreaValue={setBlockVariableValue}
-            handleSubmit={() => handleSubmitBlockVariableOnTextareaBlur(blockVariableValue, false)}
-            onFocus={(e) => {
-              e.target.select()
-              const { ladderFlows } = store.getState()
-              const { node, rung } = getLadderPouVariablesRungNodeAndEdges(pouName, pous, ladderFlows, {
-                nodeId: id,
-              })
-              if (!node || !rung) return
-              // Drag-lock while typing is UI state, not an edit — transient
-              // so focusing the input never marks the flow as modified.
-              updateNode({
-                editorName: pouName,
-                nodeId: node.id,
-                rungId: rung.id,
-                node: {
-                  ...node,
-                  draggable: false,
-                },
-                transient: true,
-              })
-              return
-            }}
-            onBlur={() => {
-              const { ladderFlows } = store.getState()
-              const { node, rung } = getLadderPouVariablesRungNodeAndEdges(pouName, pous, ladderFlows, {
-                nodeId: id,
-              })
-              if (!node || !rung) return
-              updateNode({
-                editorName: pouName,
-                nodeId: node.id,
-                rungId: rung.id,
-                node: {
-                  ...node,
-                  draggable: node.data.draggable as boolean,
-                },
-                transient: true,
-              })
-              return
-            }}
-            inputHeight={{
-              height: 13,
-              scrollLimiter: 14,
-            }}
-            ref={inputVariableRef}
-            textAreaClassName='text-center text-xs leading-3'
-            highlightClassName='text-center text-xs leading-3'
-          />
-        )}
-      </div>
       {data.handles.map((handle, index) => (
         <CustomHandle
           key={index}
           {...handle}
+          style={ladderHandleStyle(handle)}
           // A rung saved before VAR_IN_OUT became input-only still carries the pin's output
           // side, and this list is what actually renders. Keep drawing it so the existing rung
           // wiring stays visible, but refuse NEW connections from a pin that no longer exists.
@@ -1198,6 +1206,7 @@ const Block = <T extends object>(block: BlockProps<T>) => {
         outputHandles={(data as BasicNodeData).outputHandles}
         connectorStartY={DEFAULT_BLOCK_CONNECTOR_Y}
         connectorOffsetY={DEFAULT_BLOCK_CONNECTOR_Y_OFFSET}
+        connectorYOf={handleY}
         blockWidth={width ?? DEFAULT_BLOCK_WIDTH}
         connectedOutputNames={connectedOutputNames}
         connectedInputNames={connectedInputNames}

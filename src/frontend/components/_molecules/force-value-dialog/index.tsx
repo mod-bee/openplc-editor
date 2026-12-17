@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 
+import type { DebugEnumMember } from '../../../../middleware/shared/ports/types'
 import { encodeForceValue, STRING_FORCE_LIMIT_NOTE } from '../../../utils/variable-sizes'
 import { Label } from '../../_atoms/label'
 import { Modal, ModalContent, ModalTitle } from '../modal'
@@ -13,9 +14,8 @@ type ForceValueDialogProps = {
   type: string
   /** Its value now, as shown online. */
   currentValue?: string
-  /** An enumeration's member names (and their values, when not their position): picked from a list. */
-  enumValues?: string[]
-  enumCodes?: number[]
+  /** An enumeration's members, by name and declared value: picked from a list. */
+  enumValues?: DebugEnumMember[]
   /** Force the encoded value; `text` is what the user entered. */
   onForce: (value: Uint8Array, text: string) => Promise<void> | void
 }
@@ -44,7 +44,6 @@ const ForceValueDialog = ({
   type,
   currentValue,
   enumValues,
-  enumCodes,
   onForce,
 }: ForceValueDialogProps) => {
   const isEnum = (enumValues?.length ?? 0) > 0
@@ -54,7 +53,8 @@ const ForceValueDialog = ({
   useEffect(() => {
     if (!open) return
     setError(null)
-    setText(isEnum && currentValue && enumValues?.includes(currentValue) ? currentValue : (enumValues?.[0] ?? ''))
+    const current = currentValue === undefined ? undefined : enumValues?.find(({ name }) => name === currentValue)
+    setText(isEnum ? (current?.name ?? enumValues?.[0]?.name ?? '') : '')
     // Only when the dialog opens: the value keeps changing online while it is open.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
@@ -66,7 +66,7 @@ const ForceValueDialog = ({
     }
     let value: Uint8Array
     try {
-      value = encodeForceValue(text, type, enumValues, enumCodes)
+      value = encodeForceValue(text, type, enumValues)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
       return
@@ -101,7 +101,7 @@ const ForceValueDialog = ({
             className={fieldClass}
             autoFocus
           >
-            {enumValues?.map((member) => (
+            {enumValues?.map(({ name: member }) => (
               <option key={member} value={member}>
                 {member}
               </option>

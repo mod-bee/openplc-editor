@@ -1,5 +1,5 @@
 /**
- * FC 0x4e replies grow with the number of tasks, so a link can deliver one in
+ * FC 0x64 replies grow with the number of tasks, so a link can deliver one in
  * pieces, and a board with many tasks answers a page at a time. Both clients
  * must gather each whole reply, and ask for every page.
  */
@@ -19,7 +19,7 @@ const PAGE_SIZE = 3
 function page(first: number): Buffer {
   const tasks = TASKS.slice(first, first + PAGE_SIZE)
   return Buffer.from([
-    0x4e,
+    0x64,
     0x7e,
     2,
     TASKS.length,
@@ -79,8 +79,8 @@ describe('ModbusTcpClient.getTaskStats', () => {
     expect(result.error).toBeUndefined()
     expect(result.stats?.tasks.map((task) => task.name)).toEqual(TASKS)
     expect(requests).toEqual([
-      [0x4e, 1, 0],
-      [0x4e, 1, 3],
+      [0x64, 1, 0],
+      [0x64, 1, 3],
     ])
   })
 })
@@ -135,14 +135,14 @@ describe('ModbusRtuClient.getTaskStats', () => {
     expect(result.error).toBeUndefined()
     expect(result.stats?.tasks.map((task) => task.name)).toEqual(TASKS)
     expect(serialPort.requests).toEqual([
-      [0x4e, 1, 0],
-      [0x4e, 1, 3],
+      [0x64, 1, 0],
+      [0x64, 1, 3],
     ])
   })
 
   it('takes an exception reply as a board not in RTOS mode', async () => {
     const serialPort = new FakeSerialPort()
-    serialPort.reply = () => Buffer.from([0xce, 0x01])
+    serialPort.reply = () => Buffer.from([0xe4, 0x01])
     const client = await rtuClient(serialPort)
     expect(await client.getTaskStats()).toMatchObject({ success: false, unsupported: true })
   })
@@ -153,7 +153,7 @@ describe('ModbusRtuClient.getTaskStats', () => {
     const client = await rtuClient(serialPort, 300)
     const result = await client.getTaskStats()
     expect(result).toMatchObject({ success: false, unsupported: true })
-    expect(serialPort.requests).toEqual([[0x4e, 0, 0], [0x46]])
+    expect(serialPort.requests).toEqual([[0x64, 0, 0], [0x46]])
   })
 
   it('takes a board that answers nothing as busy, to retry, never as not in RTOS mode', async () => {

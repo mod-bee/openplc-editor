@@ -3,7 +3,8 @@ import { StateCreator } from 'zustand'
 
 import type { DebugTreeNode, FbInstanceInfo, PlcLogs } from '../../../../middleware/shared/ports/types'
 import { isV4Logs, LOG_BUFFER_CAP } from '../../../../middleware/shared/ports/types'
-import type { WorkspaceSlice } from './types'
+import { debugViewportKey } from '../../../utils/debug-polling-filter'
+import type { DebugEditorViewport, WorkspaceSlice } from './types'
 
 const createWorkspaceSlice: StateCreator<WorkspaceSlice, [], [], WorkspaceSlice> = (setState) => ({
   workspace: {
@@ -47,6 +48,8 @@ const createWorkspaceSlice: StateCreator<WorkspaceSlice, [], [], WorkspaceSlice>
     debugTick: 0,
     debugVariableTree: new Map(),
     debugExpandedNodes: new Map(),
+    debugPanelVisibleKeys: [],
+    debugEditorViewport: null,
     fbDebugInstances: new Map(),
     fbSelectedInstance: new Map(),
     debugHarness: null,
@@ -171,6 +174,8 @@ const createWorkspaceSlice: StateCreator<WorkspaceSlice, [], [], WorkspaceSlice>
           workspace.debugTick = 0
           workspace.debugVariableTree = new Map()
           workspace.debugExpandedNodes = new Map()
+          workspace.debugPanelVisibleKeys = []
+          workspace.debugEditorViewport = null
           // Project-scoped: the next project reads its own watch file.
           workspace.debugWatchList = []
           workspace.debugXrefKeys = []
@@ -347,6 +352,25 @@ const createWorkspaceSlice: StateCreator<WorkspaceSlice, [], [], WorkspaceSlice>
         }),
       )
     },
+    setDebugPanelVisibleKeys: (keys: string[]) => {
+      setState(
+        produce(({ workspace }: WorkspaceSlice) => {
+          const current = workspace.debugPanelVisibleKeys
+          if (current.length === keys.length && current.every((key, i) => key === keys[i])) return
+          workspace.debugPanelVisibleKeys = keys
+        }),
+      )
+    },
+    setDebugEditorViewport: (viewport: DebugEditorViewport | null) => {
+      setState(
+        produce(({ workspace }: WorkspaceSlice) => {
+          const current = workspace.debugEditorViewport
+          if (current === viewport) return
+          if (current && viewport && debugViewportKey(current) === debugViewportKey(viewport)) return
+          workspace.debugEditorViewport = viewport
+        }),
+      )
+    },
     setFbDebugInstances: (instances: Map<string, FbInstanceInfo[]>) => {
       setState(
         produce(({ workspace }: WorkspaceSlice) => {
@@ -445,6 +469,8 @@ const createWorkspaceSlice: StateCreator<WorkspaceSlice, [], [], WorkspaceSlice>
           workspace.debugTick = 0
           workspace.debugVariableTree = new Map()
           workspace.debugExpandedNodes = new Map()
+          workspace.debugPanelVisibleKeys = []
+          workspace.debugEditorViewport = null
           workspace.fbDebugInstances = new Map()
           workspace.fbSelectedInstance = new Map()
           workspace.debugHarness = null

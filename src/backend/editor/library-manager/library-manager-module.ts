@@ -1,5 +1,5 @@
 import { app } from 'electron'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs'
 import { basename, dirname, extname, join } from 'path'
 
 import type { CatalogTransportPort } from '../../../middleware/shared/ports/catalog-transport-port'
@@ -14,6 +14,7 @@ import type {
   VersionSubstitution,
 } from '../../../middleware/shared/ports/library-types'
 import type { PublicLibrary } from '../../../middleware/shared/ports/public-catalog-types'
+import type { Result } from '../../../middleware/shared/ports/types'
 import { bundledArchiveToInstalledRow, userArchiveToInstalledRow } from '../../shared/library/installed-library-rows'
 import {
   prepareCodesysUpload,
@@ -22,7 +23,10 @@ import {
 } from '../../shared/library/prepare-library-upload'
 import { downloadPublicLibrary } from '../../shared/library/public-catalog-client'
 import { type BundledLibraryFile, readLibraryBundle } from '../../shared/library/read-library-bundle'
+import { stlibArchiveFromText } from '../../shared/library/stlib-archive-json'
 import { validatePathId } from '../../shared/utils/path-safety'
+import { withEmbeddedObjects } from '../../shared/wasm-toolchain/embedded-library-objects'
+import { libraryObjectFileName } from '../../shared/wasm-toolchain/library-objects'
 import { assertPathContained } from '../utils/path-containment'
 import { createDesktopCatalogTransport } from './desktop-catalog-transport'
 import {
@@ -83,9 +87,9 @@ function withOverriddenManifestMetadata(
  * Two physical sources merge into one in-memory catalogue:
  *
  *   - **Bundled** — every `.stlib` shipping in the strucpp resources
- *     dir.  Discovered fresh each session (no on-disk registry
- *     entry), flagged `bundled: true`, never uninstallable.  Future
- *     strucpp releases that add libraries automatically grow this set.
+ *     dir and in the HMI widgets dir (the pinned openplc-hmi-widgets
+ *     release).  Discovered fresh each session (no on-disk registry
+ *     entry), flagged `bundled: true`, never uninstallable.
  *
  *   - **User-installed** — `.stlib` archives the user imports
  *     directly + CODESYS `.lib`/`.library` files run through
@@ -101,12 +105,19 @@ export class LibraryManagerModule {
   private librariesDir: string
   private registryPath: string
   private bundledDir: string
+  private hmiWidgetsDir: string
   private catalogTransport: CatalogTransportPort
 
-  constructor(opts?: { librariesDir?: string; bundledDir?: string; catalogTransport?: CatalogTransportPort }) {
+  constructor(opts?: {
+    librariesDir?: string
+    bundledDir?: string
+    hmiWidgetsDir?: string
+    catalogTransport?: CatalogTransportPort
+  }) {
     this.librariesDir = opts?.librariesDir ?? join(app.getPath('userData'), 'libraries')
     this.registryPath = join(this.librariesDir, 'registry.json')
     this.bundledDir = opts?.bundledDir ?? this.resolveDefaultBundledDir()
+    this.hmiWidgetsDir = opts?.hmiWidgetsDir ?? this.resolveDefaultHmiWidgetsDir()
     // The catalog transport is injected so tests can stub HTTP — the
     // default desktop impl reads `OPENPLC_EDGE_API_URL` lazily on
     // every request, so it picks up env changes without restarting.
@@ -127,12 +138,38 @@ export class LibraryManagerModule {
    *     packaged builds because strucpp isn't declared in
    *     `release/app/package.json`'s `dependencies`, so
    *     electron-builder prunes it out of the asar.
+   *
+   *   - **Built, not packaged** (`release/app/dist/main/main.js` run directly, as the e2e suite does): the app path is
+   *     `release/app`, which has no strucpp, so the working directory's `node_modules` is read instead.
    */
   private resolveDefaultBundledDir(): string {
     if (app.isPackaged) {
       return join(process.resourcesPath, 'strucpp', 'libs')
     }
-    return join(app.getAppPath(), 'node_modules', 'strucpp', 'libs')
+    const fromApp = join(app.getAppPath(), 'node_modules', 'strucpp', 'libs')
+    return existsSync(fromApp) ? fromApp : join(process.cwd(), 'node_modules', 'strucpp', 'libs')
+  }
+
+  /**
+   * The pre-installed HMI widget libraries (`npm run setup:hmi-widgets`): `vendor/hmi-widgets/` in a checkout,
+   * `process.resourcesPath/hmi-widgets/` when packaged.
+   */
+  private resolveDefaultHmiWidgetsDir(): string {
+    if (app.isPackaged) return join(process.resourcesPath, 'hmi-widgets')
+    const fromApp = join(app.getAppPath(), 'vendor', 'hmi-widgets')
+    return existsSync(fromApp) ? fromApp : join(process.cwd(), 'vendor', 'hmi-widgets')
+  }
+
+  /** The `.stlib` files of the bundled directories, strucpp's first, each sorted by file name. */
+  private bundledFiles(): string[] {
+    return [this.bundledDir, this.hmiWidgetsDir].flatMap((dir) =>
+      existsSync(dir)
+        ? readdirSync(dir)
+            .filter((f) => f.endsWith('.stlib'))
+            .sort()
+            .map((f) => join(dir, f))
+        : [],
+    )
   }
 
   // -------------------------------------------------------------------------
@@ -220,8 +257,8 @@ export class LibraryManagerModule {
    * dependency list so a library that references external symbols —
    * an OSCAT function, say — resolves at compile time).
    *
-   * Bundled libraries are always-on and included unconditionally;
-   * user libraries are filtered by `enabledNames`.  `missing` lists
+   * Selection is `selectBuildLibraryArchives`: bundled libraries
+   * always, user-installed ones by `enabledNames`.  `missing` lists
    * enabled names that have no archive on disk so the caller can
    * surface a single "install or remove" error before strucpp runs,
    * instead of strucpp's per-symbol "function not found" cascade.
@@ -282,10 +319,9 @@ export class LibraryManagerModule {
       }
     }
 
-    if (!existsSync(this.bundledDir)) return null
-    for (const file of readdirSync(this.bundledDir).filter((f) => f.endsWith('.stlib'))) {
+    for (const file of this.bundledFiles()) {
       try {
-        const text = readFileSync(join(this.bundledDir, file), 'utf-8')
+        const text = readFileSync(file, 'utf-8')
         const parsed = JSON.parse(text) as { manifest?: { name?: unknown } }
         if (parsed.manifest?.name === name) return text
       } catch {
@@ -454,6 +490,66 @@ export class LibraryManagerModule {
       return { success: true }
     } catch (err) {
       return { success: false, error: `Uninstall failed: ${err instanceof Error ? err.message : String(err)}` }
+    }
+  }
+
+  /**
+   * The file next to a user-installed library's archive that holds its compiled object of `kind`, named by
+   * `libraryObjectFileName`; null for a library this machine keeps no files next to (bundled, unknown, or a name or
+   * kind that is not a plain file name part).
+   */
+  private libraryObjectPath(name: string, kind: string): string | null {
+    try {
+      validatePathId(name, 'name')
+    } catch {
+      return null
+    }
+    const installed = this.readRegistry().libraries[name]
+    const entry = installed ? resolveVersion(installed.versions)?.entry : undefined
+    if (!entry) return null
+    try {
+      assertPathContained(this.librariesDir, entry.stlibPath, `library[${name}].stlibPath`)
+    } catch {
+      return null
+    }
+    const fileName = libraryObjectFileName(basename(entry.stlibPath), kind)
+    return fileName === null ? null : join(dirname(entry.stlibPath), fileName)
+  }
+
+  /** The bytes of a library's compiled object of `kind`, as stored next to its archive; null when there are none. */
+  readLibraryObject(name: string, kind: string): Uint8Array | null {
+    const path = this.libraryObjectPath(name, kind)
+    if (path === null || !existsSync(path)) return null
+    return new Uint8Array(readFileSync(path))
+  }
+
+  /** Stores a library's compiled object of `kind` next to its archive; does nothing for a library with no folder. */
+  writeLibraryObject(name: string, kind: string, bytes: Uint8Array): void {
+    const path = this.libraryObjectPath(name, kind)
+    if (path === null || !existsSync(dirname(path))) return
+    writeFileSync(path, bytes)
+  }
+
+  /**
+   * Rewrites a user-installed library's archive with its embedded objects replaced by `objects`, keeping the rest of
+   * the archive and its registry entry. Refuses bundled libraries and objects that are not well formed.
+   */
+  replaceEmbeddedObjects(name: string, objects: unknown): Result {
+    const installed = this.readRegistry().libraries[name]
+    const entry = installed ? resolveVersion(installed.versions)?.entry : undefined
+    if (!entry) return { success: false, error: `Library '${name}' is not a user-installed library` }
+    try {
+      assertPathContained(this.librariesDir, entry.stlibPath, `library[${name}].stlibPath`)
+      const raw: unknown = JSON.parse(readFileSync(entry.stlibPath, 'utf-8'))
+      if (typeof raw !== 'object' || raw === null) return { success: false, error: 'The installed archive is not JSON' }
+      const archive = withEmbeddedObjects(raw, objects)
+      if (!archive) return { success: false, error: 'The embedded objects are not well formed' }
+      const temporary = `${entry.stlibPath}.tmp`
+      writeFileSync(temporary, JSON.stringify(archive), 'utf-8')
+      renameSync(temporary, entry.stlibPath)
+      return { success: true }
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) }
     }
   }
 
@@ -632,23 +728,14 @@ export class LibraryManagerModule {
   private bundledNamesCache: Set<string> | null = null
 
   /** Discover bundled archives.  Cached for the process lifetime
-   *  because the strucpp resources dir doesn't change at runtime. */
+   *  because the bundled directories don't change at runtime. */
   private readBundledArchives(): StlibArchiveDTO[] {
     if (this.bundledArchivesCache) return this.bundledArchivesCache
-    if (!existsSync(this.bundledDir)) {
-      this.bundledArchivesCache = []
-      this.bundledNamesCache = new Set()
-      return []
-    }
-    const entries = readdirSync(this.bundledDir)
-      .filter((f) => f.endsWith('.stlib'))
-      .sort()
     const archives: StlibArchiveDTO[] = []
     const names = new Set<string>()
-    for (const file of entries) {
+    for (const file of this.bundledFiles()) {
       try {
-        const raw = JSON.parse(readFileSync(join(this.bundledDir, file), 'utf-8')) as unknown
-        const archive = this.coerceArchive(raw)
+        const archive = stlibArchiveFromText(readFileSync(file, 'utf-8'))
         if (archive) {
           archives.push(archive)
           names.add(archive.manifest.name)
@@ -677,25 +764,10 @@ export class LibraryManagerModule {
     }
     if (!existsSync(stlibPath)) return null
     try {
-      const raw = JSON.parse(readFileSync(stlibPath, 'utf-8')) as unknown
-      return this.coerceArchive(raw)
+      return stlibArchiveFromText(readFileSync(stlibPath, 'utf-8'))
     } catch {
       return null
     }
-  }
-
-  /**
-   * Light-touch validation that an unknown JSON blob has the
-   * `StlibArchive` shape the rest of the editor expects.  Doesn't
-   * try to schema-validate every field — we trust strucpp's
-   * compileStlib output and the .stlib format spec — but guards
-   * against catastrophic mismatches (missing manifest, no name).
-   */
-  private coerceArchive(raw: unknown): StlibArchiveDTO | null {
-    if (!raw || typeof raw !== 'object') return null
-    const obj = raw as { manifest?: unknown }
-    if (!obj.manifest || typeof obj.manifest !== 'object') return null
-    return raw as StlibArchiveDTO
   }
 
   /** Always returned in the current format; a v1 file is migrated on read. */

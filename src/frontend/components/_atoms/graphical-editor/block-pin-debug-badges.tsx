@@ -21,6 +21,8 @@ type BlockPinDebugBadgesProps = {
   outputHandles?: PinHandle[]
   connectorStartY: number
   connectorOffsetY: number
+  /** The y of a pin's wire, when the block knows it; else the drawn pin's, else spaced from the start y. */
+  connectorYOf?: (pinName: string) => number | undefined
   blockWidth: number
   /** Pins that have an element attached, which shows the value itself. */
   connectedOutputNames?: Set<string>
@@ -55,6 +57,7 @@ const BlockPinDebugBadges = ({
   outputHandles,
   connectorStartY,
   connectorOffsetY,
+  connectorYOf,
   blockWidth,
   connectedOutputNames,
   connectedInputNames,
@@ -71,7 +74,9 @@ const BlockPinDebugBadges = ({
 
   /** The height of a pin's wire: the badge sits just above it. */
   const pinTop = (handles: PinHandle[] | undefined, name: string, index: number) =>
-    handles?.find((handle) => handle.id === name)?.relPosition?.y ?? connectorStartY + index * connectorOffsetY
+    connectorYOf?.(name) ??
+    handles?.find((handle) => handle.id === name)?.relPosition?.y ??
+    connectorStartY + index * connectorOffsetY
 
   const block = { variant: { name: blockName, type: blockType }, variable: { name: blockVariableName }, numericId }
   const outputs = blockOutputVariables(variables)

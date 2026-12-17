@@ -21,10 +21,14 @@
  */
 
 import { readFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
+import { getDesktopPython } from '@root/backend/editor/python/desktop-python-service'
 import { RuntimeApiClient } from '@root/backend/editor/runtime/runtime-api-client'
 import { UserService } from '@root/backend/editor/services'
+import { createDesktopSimulator } from '@root/backend/editor/simulator/desktop-simulator'
+import { preparePythonRuntime } from '@root/backend/shared/python/prepare-python'
 import { APP_VERSION } from '@root/frontend/data/constants/app-version'
 import { createOpenPLCStore, type OpenPLCStore } from '@root/frontend/store'
 import { app } from 'electron'
@@ -32,7 +36,7 @@ import { app } from 'electron'
 import { boolFlag, parseArgs, type ParsedArgs, stringFlag } from './args'
 import { cliArgv } from './argv'
 import { runApply } from './commands/apply'
-import { buildProject, runBuild } from './commands/build'
+import { buildProject, compileProject, runBuild } from './commands/build'
 import { runCheck } from './commands/check'
 import { runCreate } from './commands/create'
 import { type DebugContext, runDebug } from './commands/debug'
@@ -46,6 +50,7 @@ import { runKeywords } from './commands/keywords'
 import { runLibrary } from './commands/library'
 import { runPackages } from './commands/packages'
 import { runRuntime } from './commands/runtime'
+import { processInterrupt, runSimulate } from './commands/simulate'
 import { runSkill } from './commands/skill'
 import { runDaemonFromStdin } from './daemon-entry'
 import { ErrorCode, ExitCode, type ExitCodeValue } from './exit-codes'
@@ -70,6 +75,8 @@ const BOOLEAN_FLAGS = [
   'help',
   'version',
   'clean',
+  // `compile --hmi-test-readout`: board firmware with HMI screens answers the test-only display-list readout.
+  'hmi-test-readout',
   'yes',
   'upload-if-needed',
   'force-new',
@@ -131,6 +138,9 @@ Usage
   openplc-cli esi import <file.xml> --project <dir>         (add an ESI file for EtherCAT)
   openplc-cli esi list --project <dir>                      (ids and device indices to reference)
   openplc-cli compile <project> [--target <board>] [--port <serial>] [--clean]
+                            [--hmi-test-readout]  (tests only: a panel firmware answers the HMI readout codes)
+  openplc-cli simulate <project> [--clean]                 (build for the OpenPLC Simulator and run it, Python
+                            blocks included; prints its Console until Ctrl+C)
   openplc-cli upload  <project> (--host <address> | --port <serial>) [--target <board>] [--clean] [-y|--yes] [--create-user]
   openplc-cli debug open <project> --target <board> (--host <address> | --port <serial>) [--upload-if-needed]
   openplc-cli debug list
@@ -157,7 +167,7 @@ Output
   Progress goes to stderr, so stdout carries exactly one JSON document.
 
 Exit codes
-  0 ok · 2 usage · 3 not found · 4 compile failed · 5 connection · 6 auth · 7 target error · 8 timeout · 70 internal`
+  0 ok · 2 usage · 3 not found · 4 compile failed · 5 connection · 6 auth · 7 target error · 8 timeout · 130 interrupted · 70 internal`
 
 /**
  * Point this process at the SAME `userData` directory the editor GUI uses.
@@ -269,6 +279,18 @@ async function dispatch(args: ParsedArgs, reporter: Reporter): Promise<ExitCodeV
       return (await runCheck(createOpenPLCStore(), args, reporter)).exitCode
     case 'compile':
       return (await runBuild(createOpenPLCStore(), args, reporter, { withUpload: false })).exitCode
+    case 'simulate': {
+      const store = createOpenPLCStore()
+      return (
+        await runSimulate(args, reporter, {
+          build: (request) => compileProject(store, request, reporter),
+          readModule: async (path) => new Uint8Array(await readFile(path)),
+          createSimulator: createDesktopSimulator,
+          loadPython: () => preparePythonRuntime(getDesktopPython().runtime),
+          interrupted: processInterrupt,
+        })
+      ).exitCode
+    }
     case 'upload':
       return (await runBuild(createOpenPLCStore(), args, reporter, { withUpload: true })).exitCode
     case 'debug':

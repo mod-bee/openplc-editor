@@ -83,7 +83,8 @@ afterEach(() => {
   rmSync(testRoot, { recursive: true, force: true })
 })
 
-const makeModule = () => new LibraryManagerModule({ librariesDir, bundledDir })
+const makeModule = () =>
+  new LibraryManagerModule({ librariesDir, bundledDir, hmiWidgetsDir: join(testRoot, 'hmi-widgets') })
 
 /** Write a real ZIP to disk and hand back its path, the way the picker would. */
 async function writeZip(files: Record<string, string>, name = 'bundle.zip'): Promise<string> {

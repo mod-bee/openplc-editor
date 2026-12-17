@@ -13,7 +13,12 @@ import { packDebugAddr, parseDebugMap } from '@root/frontend/utils/debug-parser'
 import { formatValue } from '../debug/format'
 import { decodeVariableReply, encodeValue, indexDebugMap } from '../debug/variables'
 
-function enumProject() {
+type EnumMemberFixture = { description: string; value?: string }
+
+function enumProject(
+  values: EnumMemberFixture[] = [{ description: 'Off' }, { description: 'Hand' }, { description: 'Auto' }],
+  baseType?: string,
+) {
   const store = createTestStore()
   store.setState((state) => ({
     project: {
@@ -24,7 +29,8 @@ function enumProject() {
           {
             name: 'Mode',
             derivation: 'enumerated',
-            values: [{ description: 'Off' }, { description: 'Hand' }, { description: 'Auto' }],
+            values,
+            ...(baseType !== undefined ? { baseType } : {}),
           },
         ] as never,
         pous: [
@@ -73,8 +79,13 @@ describe('an enumeration in the CLI debugger', () => {
   const variable = index.byIndex.get(packDebugAddr({ arrayIdx: 0, elemIdx: 0 }))
 
   it('knows the member names at the address, whichever name reaches it', () => {
-    expect(variable).toMatchObject({ enumValues: ['Off', 'Hand', 'Auto'] })
-    expect(index.byName.get('INSTANCE0.M')).toMatchObject({ enumValues: ['Off', 'Hand', 'Auto'] })
+    const members = [
+      { name: 'Off', value: 0 },
+      { name: 'Hand', value: 1 },
+      { name: 'Auto', value: 2 },
+    ]
+    expect(variable).toMatchObject({ enumValues: members })
+    expect(index.byName.get('INSTANCE0.M')).toMatchObject({ enumValues: members })
   })
 
   it('forces a member by name, in any case, or by number', () => {
@@ -104,5 +115,36 @@ describe('an enumeration in the CLI debugger', () => {
     })
     expect(value).toMatchObject({ value: 2, member: 'Auto' })
     expect(formatValue(value)).toBe('Auto (2)')
+  })
+})
+
+describe('an enumeration with named values in the CLI debugger', () => {
+  const index = enumProject(
+    [
+      { description: 'Idle', value: '10' },
+      { description: 'Run', value: '20' },
+    ],
+    'INT',
+  )
+  const variable = index.byIndex.get(packDebugAddr({ arrayIdx: 0, elemIdx: 0 }))
+
+  it('forces a member by name as its declared value, or by number', () => {
+    if (!variable) throw new Error('no variable')
+    expect(encodeValue(variable, 'run')).toEqual({ success: true, bytes: new Uint8Array([20, 0]) })
+    expect(encodeValue(variable, '10')).toEqual({ success: true, bytes: new Uint8Array([10, 0]) })
+  })
+
+  it('reads the member its declared value names', () => {
+    if (!variable) throw new Error('no variable')
+    const {
+      values: [value],
+    } = decodeVariableReply({
+      requested: [variable],
+      payload: new Uint8Array([20, 0]),
+      lastIndex: 0,
+      endian: 'le',
+      forced: new Set(),
+    })
+    expect(value).toMatchObject({ value: 20, member: 'Run' })
   })
 })

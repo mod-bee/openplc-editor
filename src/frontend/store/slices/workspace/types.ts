@@ -8,6 +8,9 @@ import type {
   PLCPou,
 } from '../../../../middleware/shared/ports/types'
 
+/** Part of the active POU editor on screen: 1-based inclusive line ranges (ST/IL) or element ids (LD rungs, FBD nodes). */
+export type DebugEditorViewport = { pouName: string; lines?: Array<[number, number]>; elementIds?: string[] }
+
 // ---------------------------------------------------------------------------
 // PLC Log Filters
 // ---------------------------------------------------------------------------
@@ -45,6 +48,9 @@ export type WorkspaceProjectTreeLeafType =
   | 'build-settings'
   | 'user-management'
   | 'persistent-storage'
+  | 'hmi-screen'
+  | 'hmi-widget'
+  | 'hmi-settings'
   | 'ethercat-device'
   | 'ethercat-module'
   | null
@@ -92,12 +98,16 @@ export type WorkspaceState = {
     debugVariableIndexes: Map<string, number>
     debugBoolValues: Map<string, string>
     debugNonBoolValues: Map<string, string>
-    /** A STRING / WSTRING read whole (FC 0x4F): its length in the runtime's units (bytes / UTF-16 units). */
+    /** A STRING / WSTRING read whole (FC 0x65): its length in the runtime's units (bytes / UTF-16 units). */
     debugTextLengths: Map<string, number>
     debugForcedVariables: Map<string, boolean>
     debugTick: number
     debugVariableTree: Map<string, DebugTreeNode>
     debugExpandedNodes: Map<string, boolean>
+    /** Composite keys of the debugger panel rows currently on screen; empty while the panel is hidden. */
+    debugPanelVisibleKeys: string[]
+    /** Part of the active POU editor on screen during debug; null until an editor reports it. */
+    debugEditorViewport: DebugEditorViewport | null
     fbDebugInstances: Map<string, FbInstanceInfo[]>
     fbSelectedInstance: Map<string, string>
     /**
@@ -237,6 +247,8 @@ export type WorkspaceActions = {
   addDebugWatch: (compositeKey: string) => void
   removeDebugWatch: (compositeKey: string) => void
   toggleDebugExpandedNode: (compositeKey: string) => void
+  setDebugPanelVisibleKeys: (keys: string[]) => void
+  setDebugEditorViewport: (viewport: DebugEditorViewport | null) => void
   setFbDebugInstances: (instances: Map<string, FbInstanceInfo[]>) => void
   /** Install (or clear, with `null`) the session's harness overlay. */
   setDebugHarness: (harness: { programPou: PLCPou; instances: PLCInstance[] } | null) => void

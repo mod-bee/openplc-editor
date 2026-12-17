@@ -343,7 +343,7 @@ export class SessionCore {
         const first = batch[0]
         return { error: `The target's reply has no room for "${first.name}" (${first.type})` }
       }
-      // A string that filled the window is read whole (FC 0x4F); a target without it keeps the window.
+      // A string that filled the window is read whole (FC 0x65); a target without it keeps the window.
       for (const { variable, position } of long) {
         const read = longTextReadOf(variable.type, variable.cap)
         if (!read) continue

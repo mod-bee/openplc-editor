@@ -47,15 +47,22 @@
  * adapter implements.
  */
 
-import type { LibraryBuildPort, LibraryVerifyTarget } from '../../../middleware/shared/ports/library-build-port'
+import type {
+  HmiLibraryObjectsPort,
+  LibraryBuildPort,
+  LibraryVerifyTarget,
+} from '../../../middleware/shared/ports/library-build-port'
 import type { CompileLibraryResult } from '../../../middleware/shared/ports/types'
 import {
   LIBRARY_FOLDER_RULE,
   LIBRARY_PROPERTIES,
   LIBRARY_SRC_DIR,
 } from '../../../middleware/shared/utils/library/library-folder'
+import { DEFAULT_VERIFY_TARGET } from '../../../middleware/shared/utils/library/manifest-build-block'
+import { compileEmbeddedHmiObjects } from '../hmi/lib-object/embedded-hmi-objects'
 import type { PLCProject, PLCProjectData } from '../types/PLC/open-plc'
 import { isSafeRelativePath } from '../utils/path-safety'
+import { EMBEDDED_OBJECTS_FIELD } from '../wasm-toolchain/embedded-library-objects'
 import {
   composeVerificationProject,
   libraryBuildFromTranspiledSt,
@@ -115,6 +122,23 @@ const RESOURCES_REL_PATH = 'resources'
 
 const LIBRARY_MANIFEST_REL_PATH = 'library.json'
 const STLIB_OUT_DIR = 'build'
+
+/** The HMI widget blocks the project data carries (`hmi.widgets`), each a name and its whole source. */
+function hmiWidgetSources(projectData: object): Array<{ name: string; source: string }> {
+  const hmi = 'hmi' in projectData ? projectData.hmi : undefined
+  const widgets = typeof hmi === 'object' && hmi !== null && 'widgets' in hmi ? hmi.widgets : undefined
+  if (!Array.isArray(widgets)) return []
+  return widgets.flatMap((w: unknown) =>
+    typeof w === 'object' &&
+    w !== null &&
+    'name' in w &&
+    'source' in w &&
+    typeof w.name === 'string' &&
+    typeof w.source === 'string'
+      ? [{ name: w.name, source: w.source }]
+      : [],
+  )
+}
 
 /**
  * Read the library folders under `resources/`, paths intact — the consumer
@@ -341,7 +365,7 @@ export async function runLibraryBuildPipeline(
     return fail(emit, resourcesRead.error, { libraryName: manifest.name })
   }
   const resources = resourcesRead.resources
-  const verifyTarget = manifest.verifyTarget
+  const verifyTarget = manifest.verifyTarget ?? DEFAULT_VERIFY_TARGET
   const nativeSource = nativeSources.map((n) => `${n.fileName}\n${n.source}`).join('\n')
   const resourceSource = resources.map((r) => `${r.path}\n${r.content}`).join('\n')
   // The target is part of the key: the same sources verified against a
@@ -443,6 +467,7 @@ export async function runLibraryBuildPipeline(
     pouDocs,
     dependencyArchives: depArchives,
     dependencyRefs: enabledLibraryRefs,
+    widgetSources: hmiWidgetSources(projectData),
     nativeSources,
     resources,
     declaredGlobals,
@@ -458,6 +483,12 @@ export async function runLibraryBuildPipeline(
       libraryName: manifest.name,
     }
   }
+
+  // -------------------------------------------------------------------------
+  // Stage 5b: embed the compiled objects of the library's HMI widgets
+  // -------------------------------------------------------------------------
+  if (port.hmiLibraryObjects && isRecord(stage5.archive))
+    await embedHmiObjects(stage5.archive, depArchives, port.hmiLibraryObjects, emit)
 
   // -------------------------------------------------------------------------
   // Stage 6: write .stlib archive
@@ -483,13 +514,6 @@ export async function runLibraryBuildPipeline(
 // ---------------------------------------------------------------------------
 
 /**
- * Read + validate the verification cache.  Returns the cached
- * `{ success, message }` only when the persisted MD5 matches the
- * sources being verified.  Malformed cache files and missing files are
- * indistinguishable from a fresh build — both return null so the
- * caller falls through to a real verification run.
- */
-/**
  * The board the port would verify `target` against, or '' when the port does
  * not say or cannot tell.  Never throws: the name only sharpens the cache key,
  * and the verification itself reports a board it cannot resolve.
@@ -503,6 +527,13 @@ async function resolveVerifyBoardName(port: LibraryBuildPort, target: LibraryVer
   }
 }
 
+/**
+ * Read + validate the verification cache.  Returns the cached
+ * `{ success, message }` only when the persisted MD5 matches the
+ * sources being verified.  Malformed cache files and missing files are
+ * indistinguishable from a fresh build — both return null so the
+ * caller falls through to a real verification run.
+ */
 async function readVerificationCache(
   port: LibraryBuildPort,
   projectPath: string,
@@ -524,6 +555,42 @@ async function readVerificationCache(
     /* malformed cache — fall through to fresh run */
   }
   return null
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/**
+ * Compiles the HMI objects of a library that declares widgets and stores them in `archive`'s embedded objects field.
+ * A library without widgets is left as it is; a failure leaves it without the field and is reported as a warning.
+ */
+async function embedHmiObjects(
+  archive: Record<string, unknown>,
+  dependencies: readonly unknown[],
+  hmi: HmiLibraryObjectsPort,
+  emit: (event: LibraryBuildEvent) => void,
+): Promise<void> {
+  const skipped = (reason: string) =>
+    emit({
+      message: `The library was built without precompiled HMI widgets (${reason}); screen previews compile them instead.`,
+      level: 'warning',
+    })
+  try {
+    const compiled = await compileEmbeddedHmiObjects(archive, dependencies, hmi, (message, level) =>
+      emit({ message, level: level === 'error' ? 'warning' : level }),
+    )
+    if (!compiled.ok) return skipped(compiled.error)
+    const embedded = compiled.embedded
+    if (!embedded) return
+    archive[EMBEDDED_OBJECTS_FIELD] = embedded
+    const bytes = Object.values(embedded).reduce((sum, text) => sum + text.length, 0)
+    emit({
+      message: `Precompiled HMI widgets embedded: ${Object.keys(embedded).length} object(s), ${Math.ceil(bytes / 1024)} KB.`,
+      level: 'info',
+    })
+  } catch (error) {
+    skipped(formatError(error))
+  }
 }
 
 function fail(

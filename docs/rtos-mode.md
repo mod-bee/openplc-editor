@@ -173,6 +173,12 @@ mode off for that board.
   from consecutive scans. STOP saves the values the program stopped with. A
   program whose retained values do not fit is reported in the status
   (`retain: NOT KEPT ...`), never silently.
+- **Modbus remote devices** (the Modbus master) and **the board's HMI screens**
+  run in the task OPC-UA and S7 use, below every PLC task. The master's read
+  values reach a task at the start of its next scan, and it sends the outputs
+  each task's last finished scan left. The HMI reads and writes variables as the
+  debugger does: between the owning task's scans, and a write is dropped while
+  a task stays stuck mid-scan.
 - **The Arduino sketch hook** (`sketch_setup`, `sketch_loop`), when a board
   package uses it, runs in the fastest task: `sketch_setup` before that task's
   first scan (the network is up by then), `sketch_loop` after each of its scans.
@@ -203,7 +209,9 @@ name, a service, the dispatcher).
 firmware on it may be an older build). A board in RTOS mode shows each task's
 scan, cycle and latency times, overruns and stack margin, measured since the
 screen opened. A task stuck in one scan is named, with how long it has been
-stuck. A board running the single loop says so.
+stuck. A board running the single loop says so. Firmware older than version
+4.2.9 answers the statistics under an older function code, so this screen shows
+such a board as running the single loop: upload the project again.
 
 From the command line: `openplc-cli debug stats` (see `docs/CLI.md`).
 
@@ -216,7 +224,7 @@ piece of code that uses the peripheral holds its lock while it talks to it.
 
 | Lock | Protects | OpenPLC takes it in |
 |---|---|---|
-| `openplc_net_lock` | network libraries that drive their chip directly (W5x00 `Ethernet`, `EthernetENC`, `WiFiNINA`, the Uno R4's `WiFiS3`), and any network object shared between tasks | Modbus TCP, OPC-UA, S7, discovery, the MQTT and Arduino Cloud blocks |
+| `openplc_net_lock` | network libraries that drive their chip directly (W5x00 `Ethernet`, `EthernetENC`, `WiFiNINA`, the Uno R4's `WiFiS3`), and any network object shared between tasks | Modbus TCP, OPC-UA, S7, discovery, the Modbus master, the MQTT and Arduino Cloud blocks |
 | `openplc_i2c_lock` | `Wire` (every instance) | the Sequent Microsystems card blocks |
 | `openplc_spi_lock` | `SPI` (every instance; where the network chip is on SPI, this is also the network lock) | the P1AM blocks |
 | `openplc_can_lock` | the CAN controller | the Arduino CAN and STM32 CAN blocks |
@@ -319,6 +327,11 @@ String modem_command(const char *command)
 - **OpenPLC's own ports are not shared.** The debugger's port and the Modbus
   server's RS485 port belong to OpenPLC; use another port for your devices.
 
+**A board HMI panel.** The panel driver in a board package runs in the task
+that draws the screens, beside the PLC tasks and the hardware I/O. A panel on a
+bus that other code also uses (SPI, I2C) takes that bus's lock around each
+transfer, as a block does.
+
 **Network locks and the services.** Where the core's network stack is already
 safe from any thread (lwIP on the ESP32 and the Pico W, Mbed OS, Zephyr),
 OpenPLC's services do not take the network lock, so a block waiting on a
@@ -340,5 +353,5 @@ if a Modbus TCP request was being answered when the block took the lock. On the
 - Adding an RTOS: a `RtosBackend` in `rtos/types.ts`, its entry and core row in
   `support.ts`, its macro in `steps/generate-rtos-config.ts`, its priorities in
   `plc_os.h` and its backend in `plc_os.cpp`.
-- Per-task statistics travel as Modbus function code `0x4E`, a page of tasks per
+- Per-task statistics travel as Modbus function code `0x64`, a page of tasks per
   request.

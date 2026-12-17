@@ -27,13 +27,18 @@ void process_mbpacket();
 // process_mbpacket() later parses the fields.
 int32_t mb_pdu_request_len(const uint8_t *f, uint16_t n);
 
+/** Total on-wire length (slave id + PDU + 2 CRC bytes) of the normal response to an
+ *  operation request of function code `fc` covering `quantity` coils or registers, the
+ *  inverse of mb_pdu_request_len(); -1 for another function code or a quantity it does not allow. */
+int32_t mb_pdu_response_len(uint8_t fc, uint16_t quantity);
+
 // True for the private debugger FCs, whose RTU frames deliberately skip CRC
 // validation (they are well-formed and performance-sensitive). Lets the serial
 // transport decide CRC handling without hardcoding the debug FC list.
 bool mb_pdu_skips_crc(uint8_t fc);
 
-// True for the editor's private function codes: 0x41-0x4D and 0x4F, plus 0x4E in
-// RTOS mode. Deliberately NOT the same set as mb_pdu_skips_crc(): that one
+// True for the editor's private function codes: 0x41-0x4E and 0x65, plus 0x64 in
+// RTOS mode and 0x4F-0x50 in a test-readout build. Deliberately NOT the same set as mb_pdu_skips_crc(): that one
 // excludes MB_FC_PLC_SET_STATE, which does carry a CRC, and reusing it here would
 // leave run/stop unreachable on the editor's own slave id.
 bool mb_pdu_is_editor_fc(uint8_t fc);

@@ -7,12 +7,32 @@ import {
   OnChangeFn,
   useReactTable,
 } from '@tanstack/react-table'
-import { useEffect, useRef, useState } from 'react'
+import { type MouseEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
+import { useVirtualRows } from '../../../hooks/use-virtual-rows'
 import type { ProjectResponse } from '../../../store/slices/project'
 import { cn } from '../../../utils/cn'
 import { XrefContextMenu } from '../graphical-editor/xref-menu-items'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../table'
+
+/** Row height assumed until a data row is measured; virtualization treats every data row as one height. */
+const DEFAULT_ROW_HEIGHT = 32
+const VIRTUAL_OVERSCAN = 20
+const DEFAULT_VIRTUAL_THRESHOLD = 200
+
+type GenericTableVirtualization = {
+  /** Row count above which only the rows near the viewport mount. */
+  threshold?: number
+}
+
+/** The nearest ancestor of `element` that scrolls vertically, or null. */
+const findScrollParent = (element: HTMLElement | null): HTMLElement | null => {
+  for (let node = element?.parentElement ?? null; node; node = node.parentElement) {
+    const { overflowY } = getComputedStyle(node)
+    if (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') return node
+  }
+  return null
+}
 
 type GenericTableProps<T> = {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -25,8 +45,16 @@ type GenericTableProps<T> = {
   filterValue?: string
   columnFilters?: ColumnFiltersState
   setColumnFilters?: OnChangeFn<ColumnFiltersState> | undefined
+  /** A row drawn before the data rows, given the visible column ids. */
+  leadingRow?: (columnIds: string[]) => ReactNode
+  /** A row drawn after the data rows, given the number of visible columns. */
+  trailingRow?: (columnCount: number) => ReactNode
+  /** Right-click on a row; when given, it replaces the `rowXref` menu. */
+  onRowContextMenu?: (rowIndex: number, event: MouseEvent<HTMLTableRowElement>) => void
   /** Right-click on a row (not in a field being edited): Find references / Go to declaration of its variable. */
   rowXref?: { pou: string | undefined; nameOf: (row: T) => string | undefined }
+  /** Mounts only the rows near the viewport once the table has more rows than the threshold. */
+  virtualization?: GenericTableVirtualization
 }
 
 function GenericTable<T>({
@@ -39,7 +67,11 @@ function GenericTable<T>({
   filterValue,
   columnFilters,
   setColumnFilters,
+  leadingRow,
+  trailingRow,
+  onRowContextMenu,
   rowXref,
+  virtualization,
 }: GenericTableProps<T>) {
   const tableHeaderRef = useRef<HTMLTableSectionElement>(null)
   const [xrefMenu, setXrefMenu] = useState<{ x: number; y: number; name: string } | null>(null)
@@ -89,18 +121,6 @@ function GenericTable<T>({
     )
   }
 
-  useEffect(() => {
-    resetBorders()
-    setBorders()
-  }, [selectedRow])
-
-  useEffect(() => {
-    resetBorders()
-    if (tableBodyRowRef.current) {
-      setBorders()
-    }
-  }, [filterValue])
-
   const table = useReactTable<T>({
     columns,
     data: tableData,
@@ -121,6 +141,142 @@ function GenericTable<T>({
     },
     debugTable: true,
   })
+
+  const rows = table.getRowModel().rows
+  const virtualized =
+    virtualization !== undefined && rows.length > (virtualization.threshold ?? DEFAULT_VIRTUAL_THRESHOLD)
+  const scrollElement = useRef<HTMLElement | null>(null)
+  const [rowHeight, setRowHeight] = useState(DEFAULT_ROW_HEIGHT)
+
+  useLayoutEffect(() => {
+    scrollElement.current = virtualized ? findScrollParent(tableBodyRef.current) : null
+  }, [virtualized])
+
+  const getOffsetTop = useCallback(() => {
+    const element = scrollElement.current
+    const firstRow = tableBodyRef.current?.querySelector<HTMLTableRowElement>('tr[data-row-position]')
+    if (!element || !firstRow) return 0
+    const position = Number(firstRow.dataset.rowPosition)
+    return (
+      firstRow.getBoundingClientRect().top -
+      element.getBoundingClientRect().top +
+      element.scrollTop -
+      position * rowHeight
+    )
+  }, [rowHeight, scrollElement])
+
+  const getTopInset = useCallback(() => tableHeaderRef.current?.getBoundingClientRect().height ?? 0, [])
+
+  const { start, end, scrollToIndex } = useVirtualRows({
+    count: rows.length,
+    rowHeight,
+    overscan: VIRTUAL_OVERSCAN,
+    scrollElement,
+    getOffsetTop,
+    enabled: virtualized,
+    getTopInset,
+  })
+
+  useLayoutEffect(() => {
+    if (!virtualized) return
+    const measured = tableBodyRef.current
+      ?.querySelector<HTMLTableRowElement>('tr[data-row-position]')
+      ?.getBoundingClientRect().height
+    if (measured && Math.abs(measured - rowHeight) > 0.5) setRowHeight(measured)
+  }, [virtualized, rowHeight, start, end])
+
+  useEffect(() => {
+    if (!virtualized) return
+    const position = rows.findIndex((row) => parseInt(row.id) === selectedRow)
+    if (position >= 0) scrollToIndex(position)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedRow, virtualized])
+
+  useEffect(() => {
+    resetBorders()
+    setBorders()
+  }, [selectedRow, start, end])
+
+  useEffect(() => {
+    resetBorders()
+    if (tableBodyRowRef.current) {
+      setBorders()
+    }
+  }, [filterValue])
+
+  const renderRow = (row: (typeof rows)[number], position: number) => (
+    <TableRow
+      id={row.id}
+      key={row.id}
+      data-row-position={position}
+      className='h-8 cursor-pointer'
+      onClick={(e) => handleRowClick(e.currentTarget)}
+      onContextMenu={(e) => {
+        if (onRowContextMenu) {
+          onRowContextMenu(parseInt(row.id), e)
+          return
+        }
+        if (!rowXref) return
+        // A field keeps its own menu (copy, paste).
+        if (e.target instanceof Element && e.target.closest('input, textarea, select')) return
+        const name = rowXref.nameOf(row.original)
+        if (!name?.trim()) return
+        e.preventDefault()
+        setXrefMenu({ x: e.clientX, y: e.clientY, name })
+      }}
+      selected={selectedRow === parseInt(row.id)}
+      ref={selectedRow === parseInt(row.id) ? tableBodyRowRef : null}
+    >
+      {row.getVisibleCells().map((cell) => (
+        <TableCell
+          style={{
+            width: cell.column.getSize(),
+            maxWidth: cell.column.columnDef.maxSize,
+            minWidth: cell.column.columnDef.minSize,
+          }}
+          key={cell.id}
+        >
+          {flexRender(cell.column.columnDef.cell, {
+            ...cell.getContext(),
+            editable: selectedRow === parseInt(row.id),
+            selected: selectedRow === parseInt(row.id),
+            scope: 'local',
+          })}
+        </TableCell>
+      ))}
+    </TableRow>
+  )
+
+  // The selected row holds the only editable cells and their uncommitted drafts, so it stays mounted off-window.
+  const selectedPosition = virtualized ? rows.findIndex((row) => parseInt(row.id) === selectedRow) : -1
+  const pinned = selectedPosition >= 0 && (selectedPosition < start || selectedPosition >= end) ? selectedPosition : -1
+  type Segment =
+    | { kind: 'spacer'; key: string; height: number }
+    | { kind: 'row'; row: (typeof rows)[number]; position: number }
+  const spacer = (key: string, count: number): Segment[] =>
+    count > 0 ? [{ kind: 'spacer', key, height: count * rowHeight }] : []
+  const windowRows: Segment[] = rows
+    .slice(start, end)
+    .map((row, offset) => ({ kind: 'row', row, position: start + offset }))
+  const pinnedRow: Segment[] = pinned >= 0 ? [{ kind: 'row', row: rows[pinned], position: pinned }] : []
+  const segments: Segment[] =
+    pinned < 0
+      ? [...spacer('before', start), ...windowRows, ...spacer('after', rows.length - end)]
+      : pinned < start
+        ? [
+            ...spacer('before', pinned),
+            ...pinnedRow,
+            ...spacer('between', start - pinned - 1),
+            ...windowRows,
+            ...spacer('after', rows.length - end),
+          ]
+        : [
+            ...spacer('before', start),
+            ...windowRows,
+            ...spacer('between', pinned - end),
+            ...pinnedRow,
+            ...spacer('after', rows.length - pinned - 1),
+          ]
 
   return (
     <>
@@ -147,43 +303,15 @@ function GenericTable<T>({
           ))}
         </TableHeader>
         <TableBody ref={tableBodyRef}>
-          {table.getRowModel().rows.map((row) => (
-            <TableRow
-              id={row.id}
-              key={row.id}
-              className='h-8 cursor-pointer'
-              onClick={(e) => handleRowClick(e.currentTarget)}
-              onContextMenu={(e) => {
-                if (!rowXref) return
-                // A field keeps its own menu (copy, paste).
-                if ((e.target as HTMLElement).closest('input, textarea, select')) return
-                const name = rowXref.nameOf(row.original)
-                if (!name?.trim()) return
-                e.preventDefault()
-                setXrefMenu({ x: e.clientX, y: e.clientY, name })
-              }}
-              selected={selectedRow === parseInt(row.id)}
-              ref={selectedRow === parseInt(row.id) ? tableBodyRowRef : null}
-            >
-              {row.getVisibleCells().map((cell) => (
-                <TableCell
-                  style={{
-                    width: cell.column.getSize(),
-                    maxWidth: cell.column.columnDef.maxSize,
-                    minWidth: cell.column.columnDef.minSize,
-                  }}
-                  key={cell.id}
-                >
-                  {flexRender(cell.column.columnDef.cell, {
-                    ...cell.getContext(),
-                    editable: selectedRow === parseInt(row.id),
-                    selected: selectedRow === parseInt(row.id),
-                    scope: 'local',
-                  })}
-                </TableCell>
-              ))}
-            </TableRow>
-          ))}
+          {leadingRow?.(table.getVisibleLeafColumns().map((column) => column.id))}
+          {segments.map((segment) =>
+            segment.kind === 'spacer' ? (
+              <tr key={segment.key} aria-hidden='true' style={{ height: segment.height }} />
+            ) : (
+              renderRow(segment.row, segment.position)
+            ),
+          )}
+          {trailingRow?.(table.getVisibleLeafColumns().length)}
         </TableBody>
       </Table>
       <XrefContextMenu
@@ -196,4 +324,5 @@ function GenericTable<T>({
   )
 }
 
+export type { GenericTableVirtualization }
 export { GenericTable }

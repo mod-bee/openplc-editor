@@ -64,10 +64,6 @@ type SnippetController = {
   insert: (snippet: string, options?: unknown) => void
 }
 
-// ---------------------------------------------------------------------------
-// Module-level flag for initial theme application
-// ---------------------------------------------------------------------------
-
 let didApplyInitialTheme = false
 
 const MonacoEditor = (props: monacoEditorProps): ReturnType<typeof PrimitiveEditor> => {
@@ -114,6 +110,7 @@ const MonacoEditor = (props: monacoEditorProps): ReturnType<typeof PrimitiveEdit
     libraries: sliceLibraries,
     projectActions: { updatePou, createVariable },
     sharedWorkspaceActions: { handleFileAndWorkspaceSavedState },
+    workspaceActions: { setDebugEditorViewport },
     snapshotActions: { pushToHistory },
     ai: { pendingDiffs },
     aiActions: { updatePendingDiff, updatePendingDiffAcceptedHunks, clearPendingDiff },
@@ -421,6 +418,30 @@ const MonacoEditor = (props: monacoEditorProps): ReturnType<typeof PrimitiveEdit
     modelVersion,
     expectedUri: debugDecorationUri,
   })
+
+  // Report the visible lines to debug polling.
+  useEffect(() => {
+    const ed = editorRef.current
+    if (!ed || !isActive || !isDebuggerVisible || (language !== 'st' && language !== 'il')) return
+    const report = () => {
+      const lineCount = ed.getModel()?.getLineCount() ?? 0
+      const lines = ed
+        .getVisibleRanges()
+        .map((range): [number, number] => [
+          Math.max(1, range.startLineNumber - 1),
+          Math.min(lineCount, range.endLineNumber + 1),
+        ])
+      setDebugEditorViewport({ pouName: name, lines })
+    }
+    report()
+    const subscriptions = [
+      ed.onDidScrollChange(report),
+      ed.onDidLayoutChange(report),
+      ed.onDidChangeHiddenAreas(report),
+      ed.onDidChangeModel(report),
+    ]
+    return () => subscriptions.forEach((subscription) => subscription.dispose())
+  }, [editorMounted, editorInstanceId, isActive, isDebuggerVisible, language, name, setDebugEditorViewport])
 
   const variablesSuggestions = useCallback(
     (range: monaco.IRange) => {

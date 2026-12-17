@@ -33,15 +33,16 @@
  *     orchestrator that wraps this pipeline.  This module is purely
  *     about the strucpp invocation slice.
  */
+import { PLC_PROVIDED_HEADERS } from '@root/middleware/shared/utils/hmi/widget-libraries'
 import type * as strucpp from 'strucpp'
 
 import type { KnownPou } from '../utils/PLC/split-program-st'
 import { splitProgramSt } from '../utils/PLC/split-program-st'
 import { enrichErrorWithPouContext, formatErrorWithPouContext } from './program-build-helpers'
+import { isStrucppArchive } from './stlib-archive-json'
 import { loadStrucpp } from './strucpp-runtime'
 
 type StrucppCompileError = strucpp.CompileError
-type StrucppLibraries = NonNullable<Parameters<typeof strucpp.compile>[1]>['libraries']
 
 export interface ProgramBuildPipelineOptions {
   /** Full program.st text (or the merged ST source the caller produced). */
@@ -66,6 +67,8 @@ export interface ProgramBuildPipelineOptions {
   /** The board keeps the PLC program's data in one block built at start-up
    *  (VPP `target.plcDataMemory: "external"`): strucpp's `plcDataBlock`. */
   plcDataBlock?: boolean
+  /** Writes each library's code to its own `lib_<library>.cpp`, declared in `generated_libraries.hpp`. */
+  separateLibraryFiles?: boolean
 }
 
 /** A single artefact the editor should persist (Electron) or pack
@@ -115,7 +118,7 @@ export interface ProgramBuildPipelineResult {
  * source.  Pure: no disk I/O, no `child_process.spawn`.
  */
 export function runProgramBuildPipeline(opts: ProgramBuildPipelineOptions): ProgramBuildPipelineResult {
-  const { source, md5, pous, libraries, missingLibraries, hasCBlocks } = opts
+  const { source, md5, pous, libraries, missingLibraries, hasCBlocks, separateLibraryFiles } = opts
 
   // Pre-compile gate: every library the project enables must be
   // resolvable before strucpp runs.  Without this, the user gets a
@@ -190,9 +193,11 @@ export function runProgramBuildPipeline(opts: ProgramBuildPipelineOptions): Prog
     fileName: primaryFileName,
     debug: true,
     lineMapping: true,
-    libraries: libraries as StrucppLibraries,
+    libraries: libraries.filter(isStrucppArchive),
+    providedHeaders: [...PLC_PROVIDED_HEADERS],
     md5,
     pouIncludes,
+    ...(separateLibraryFiles ? { separateLibraryFiles: true } : {}),
     ...(additionalSources ? { additionalSources } : {}),
     ...(opts.plcDataBlock ? { plcDataBlock: true } : {}),
   })
@@ -267,6 +272,7 @@ export function runProgramBuildPipeline(opts: ProgramBuildPipelineOptions): Prog
     files.push({ name: 'generated.cpp', content: result.cppCode })
   }
   files.push({ name: 'generated.hpp', content: result.headerCode })
+  if (result.libraryHeader) files.push({ name: result.libraryHeader.name, content: result.libraryHeader.content })
 
   // Phase 4 debugger artifacts (present starting with strucpp v0.3.0).
   // debugTableCpp is the per-project pointer table for generated_debug.cpp.

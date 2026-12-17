@@ -1,4 +1,5 @@
 import * as Popover from '@radix-ui/react-popover'
+import { EMPTY_NAME_PLACEHOLDER, LADDER_TYPOGRAPHY } from '@root/middleware/shared/utils/ladder-layout'
 import { useNodesData } from '@xyflow/react'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 
@@ -20,21 +21,21 @@ import { isForcedValueHigh } from '../../../../utils/variable-sizes'
 import { useBoundPou } from '../../../_features/[workspace]/editor/graphical/active-context'
 import { ForceValueDialog } from '../../../_molecules/force-value-dialog'
 import { DebugInOutNote } from '../../debug-inout-note'
-import { ForcedMarker } from '../../forced-marker'
-import { HighlightedTextArea } from '../../highlighted-textarea'
-import { DebugValuePill } from '../debug-value-pill'
+import { DebugValueBadge } from '../debug-value-badge'
 import { DebugWatchMenuItem } from '../debug-watch-menu-item'
 import { XrefMenuItems } from '../xref-menu-items'
 import { VariablesBlockAutoComplete } from './autocomplete'
-import { CustomHandle } from './handle'
+import { CustomHandle, ladderHandleStyle } from './handle'
+import { LadderNameField } from './ladder-text'
+import { LADDER_ERROR_COLOUR, LADDER_FORCED_COLOURS, useLadderNodeView } from './rung-view'
 import { getLadderPouVariablesRungNodeAndEdges, validateVariableType } from './utils'
 import { DEFAULT_VARIABLE_HEIGHT, DEFAULT_VARIABLE_WIDTH } from './utils/constants'
 import { BlockNodeData, BlockVariant, LadderBlockConnectedVariables, VariableNode, VariableProps } from './utils/types'
-import { variableElementText, variableElementWidth } from './utils/variable-width'
+import { LadderPinVariableVisual } from './variable-visual'
 
 const VariableElement = (block: VariableProps) => {
   const store = useOpenPLCStoreApi()
-  const { id, data } = block
+  const { id, data, width, height } = block
   const pouName = useBoundPou()
   const pous = useOpenPLCStore((state) => state.project.data.pous)
   const updateNode = useOpenPLCStore((state) => state.ladderFlowActions.updateNode)
@@ -61,12 +62,6 @@ const VariableElement = (block: VariableProps) => {
     )
   }, [blockNode, data.block?.handleId, data.variant])
 
-  const inputVariableRef = useRef<
-    HTMLTextAreaElement & {
-      blur: ({ submit }: { submit?: boolean }) => void
-      isFocused: boolean
-    }
-  >(null)
   const autocompleteRef = useRef<
     HTMLDivElement & {
       focus: () => void
@@ -83,6 +78,9 @@ const VariableElement = (block: VariableProps) => {
   const [forceValueModalOpen, setForceValueModalOpen] = useState<boolean>(false)
 
   const [variableValue, setVariableValue] = useState(data.variable.name)
+  const [editing, setEditing] = useState<boolean>(false)
+  const { palette } = useLadderNodeView(id)
+  const placeholder = `(*${data.block.variableType.type.value}*)`
   const [inputError, setInputError] = useState<boolean>(false)
   const [isAVariable, setIsAVariable] = useState<boolean>(false)
   // What this element reads, forces and watches online: its own variable, or, when it names none (an empty
@@ -248,7 +246,7 @@ const VariableElement = (block: VariableProps) => {
     })
 
     updateRelatedNode(rung, variableNode, variable as PLCVariable)
-    // The block leaves room for its elements' names: a new name may stretch the wire (variable-width.ts).
+    // The block leaves room for its elements' names: a new name may stretch the wire (ladder-layout's layout.ts).
     relayoutRung({ editorName: pouName, rungId: rung.id })
   }
 
@@ -323,134 +321,87 @@ const VariableElement = (block: VariableProps) => {
   const variableType = getVariableType()
   const isBoolVariable = debugType()?.toUpperCase() === 'BOOL'
 
+  const nameFill = (() => {
+    if (isForced) return forcedBoolValue ? LADDER_FORCED_COLOURS.high : LADDER_FORCED_COLOURS.low
+    if (inputError) return LADDER_ERROR_COLOUR
+    return isAVariable ? palette.text : palette.literal
+  })()
+
   return (
     <>
       <div
-        className='relative'
-        // The node's own box, where the layout put its handle; the name is drawn from its wire end.
-        style={{ width: block.width ?? DEFAULT_VARIABLE_WIDTH, height: DEFAULT_VARIABLE_HEIGHT }}
+        className={cn('relative', revealed && REVEAL_HIGHLIGHT, revealed && revealPulsing && 'animate-pulse')}
+        style={{ width: width ?? DEFAULT_VARIABLE_WIDTH, height: height ?? DEFAULT_VARIABLE_HEIGHT }}
         onClick={isDebuggerVisible ? handleClick : undefined}
         onContextMenu={handleContextMenu}
       >
-        {isDebuggerVisible ? (
-          /*
-           * Online the element is read, not edited: the name on one line, anchored at the wire end and
-           * free to grow away from the block, and the value just above the wire at its
-           * pin end, so it covers neither the name nor the block's pin label. A BOOL shows no value: its
-           * wire carries the colour.
-           */
-          <div
-            className={cn(
-              'absolute top-0 flex items-center whitespace-nowrap text-xs leading-3',
-              data.variant === 'output' ? 'left-0' : 'right-0',
-              revealed && cn(REVEAL_HIGHLIGHT, 'px-0.5'),
-              revealed && revealPulsing && 'animate-pulse',
-            )}
-            style={{ height: DEFAULT_VARIABLE_HEIGHT }}
-          >
-            {data.variable.name ? (
-              <span
-                className={cn({
-                  'text-yellow-500': !isAVariable,
-                  'font-bold': isForced,
-                  'text-[#80C000]': isForced && forcedBoolValue,
-                  'text-[#4080FF]': isForced && !forcedBoolValue,
-                })}
-              >
-                {data.variable.name}
-              </span>
-            ) : (
-              <span className='text-neutral-400'>{`(*${data.block.variableType.type.value}*)`}</span>
-            )}
-            {isForced && <ForcedMarker className='ml-1' />}
-            <DebugValuePill
-              className={cn('absolute bottom-[calc(50%+7px)]', data.variant === 'output' ? 'left-0' : 'right-0')}
-              compositeKey={
-                isAVariable
-                  ? compositeKey
-                  : // An input pin's value only when the project shows block inputs; an output's always.
-                    pinVariableName && (data.variant === 'output' || blockInputs)
-                    ? getCompositeKey(pinVariableName)
-                    : undefined
-              }
-              variableType={isAVariable ? variableType : data.block.variableType.type.value}
-            />
-          </div>
-        ) : (
-          // Wide enough for the name on one line (as the layout reserves room for it), grown away from
-          // the block from the wire end: the node itself, and so its handle, stays where the layout put it.
-          <div
-            className={cn(
-              'absolute top-0',
-              data.variant === 'output' ? 'left-0' : 'right-0',
-              revealed && REVEAL_HIGHLIGHT,
-              revealed && revealPulsing && 'animate-pulse',
-            )}
-            style={{
-              width: variableElementWidth(variableElementText(variableValue, data.block.variableType.type.value)),
-              height: DEFAULT_VARIABLE_HEIGHT,
-            }}
-          >
-            <HighlightedTextArea
-              id={`variable-input-${id}`}
-              textAreaClassName={cn('text-center placeholder:text-center text-xs leading-3', {
-                'text-yellow-500': !isAVariable,
-                'text-red-500': inputError,
-                'text-left placeholder:text-left': data.variant === 'output',
-                'text-right placeholder:text-right': data.variant === 'input',
-                'font-bold': isForced,
-                'text-[#80C000]': isForced && forcedBoolValue,
-                'text-[#4080FF]': isForced && !forcedBoolValue,
-              })}
-              highlightClassName={cn('text-center placeholder:text-center text-xs leading-3', {
-                'text-left placeholder:text-left': data.variant === 'output',
-                'text-right placeholder:text-right': data.variant === 'input',
-              })}
-              scrollableIndicatorClassName={cn({
-                '-right-3': data.variant === 'output',
-                '-left-3': data.variant === 'input',
-              })}
-              placeholder={`(*${data.block.variableType.type.value}*)`}
-              textAreaValue={variableValue}
-              setTextAreaValue={setVariableValue}
-              handleSubmit={handleSubmitVariableValueOnTextareaBlur}
-              inputHeight={{
-                height: DEFAULT_VARIABLE_HEIGHT,
-                scrollLimiter: DEFAULT_VARIABLE_HEIGHT,
+        <LadderPinVariableVisual
+          nodeId={id}
+          side={data.variant}
+          variableName={data.variable.name}
+          placeholder={EMPTY_NAME_PLACEHOLDER}
+          width={width ?? DEFAULT_VARIABLE_WIDTH}
+          badge={(() => {
+            if (!isDebuggerVisible) return undefined
+            // An empty element shows its pin's value; an input pin's only when the project shows block inputs.
+            const badgeKey = isAVariable
+              ? compositeKey
+              : pinVariableName && (data.variant === 'output' || blockInputs)
+                ? getCompositeKey(pinVariableName)
+                : undefined
+            return badgeKey ? (
+              <DebugValueBadge
+                compositeKey={badgeKey}
+                variableType={isAVariable ? variableType : data.block.variableType.type.value}
+                position={data.variant === 'output' ? 'right' : 'left'}
+              />
+            ) : undefined
+          })()}
+          nameSlot={(label) => (
+            <LadderNameField
+              label={label}
+              text={data.variable.name}
+              testId={`ld-name-${id}`}
+              palette={palette}
+              fill={nameFill}
+              hint={placeholder}
+              placeholderOnHover
+              fontWeight={isForced ? LADDER_TYPOGRAPHY.semiboldWeight : undefined}
+              editable={!isDebuggerVisible}
+              editing={editing}
+              onEditingChange={setEditing}
+              value={variableValue}
+              onValueChange={(value) => {
+                setVariableValue(value)
+                if (editing) onChangeHandler()
               }}
-              ref={inputVariableRef}
-              disabled={isDebuggerVisible}
-              readOnly={isDebuggerVisible}
-              onChange={onChangeHandler}
+              onCommit={handleSubmitVariableValueOnTextareaBlur}
               onKeyDown={(e) => {
                 if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Tab') e.preventDefault()
                 if (e.key === 'Enter' && openAutocomplete) {
                   e.preventDefault()
                   autocompleteRef.current?.triggerSubmit?.()
-                  inputVariableRef.current?.blur({ submit: false })
-                  return
+                  return true
                 }
                 setKeyPressedAtTextarea(e.key)
+                return false
               }}
               onKeyUp={() => setKeyPressedAtTextarea('')}
-            />
-          </div>
-        )}
-        {openAutocomplete && (
-          <div className='relative flex justify-center'>
-            <div className='absolute -bottom-1'>
-              <VariablesBlockAutoComplete
-                ref={autocompleteRef}
-                block={block}
-                blockType={'variable'}
-                valueToSearch={variableValue}
-                isOpen={openAutocomplete}
-                setIsOpen={(value) => setOpenAutocomplete(value)}
-                keyPressed={keyPressedAtTextarea}
-              />
-            </div>
-          </div>
-        )}
+            >
+              {openAutocomplete ? (
+                <VariablesBlockAutoComplete
+                  ref={autocompleteRef}
+                  block={block}
+                  blockType={'variable'}
+                  valueToSearch={variableValue}
+                  isOpen={openAutocomplete}
+                  setIsOpen={(value) => setOpenAutocomplete(value)}
+                  keyPressed={keyPressedAtTextarea}
+                />
+              ) : undefined}
+            </LadderNameField>
+          )}
+        />
 
         {contextMenuPosition && (
           <Popover.Root open={isContextMenuOpen} onOpenChange={setIsContextMenuOpen}>
@@ -545,7 +496,6 @@ const VariableElement = (block: VariableProps) => {
         type={debugType() ?? ''}
         currentValue={debugValue}
         enumValues={debugNode?.enumValues}
-        enumCodes={debugNode?.enumCodes}
         onForce={async (value, text) => {
           if (debugKey)
             await forceDebugVariable(
@@ -561,7 +511,7 @@ const VariableElement = (block: VariableProps) => {
       />
 
       {data.handles.map((handle, index) => (
-        <CustomHandle key={index} {...handle} />
+        <CustomHandle key={index} {...handle} style={ladderHandleStyle(handle)} />
       ))}
     </>
   )

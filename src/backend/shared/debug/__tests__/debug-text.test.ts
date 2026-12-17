@@ -1,4 +1,4 @@
-// FC 0x4F DEBUG_GET_TEXT: the PDU, chunk reassembly and the fallback to the
+// FC 0x65 DEBUG_GET_TEXT: the PDU, chunk reassembly and the fallback to the
 // 126-character window on a target that predates it (E4).
 import { TextDecoder as NodeTextDecoder, TextEncoder as NodeTextEncoder } from 'node:util'
 
@@ -19,7 +19,7 @@ import {
 import { buildGetTextRequest, getTextPduLength, parseGetTextResponse } from '../modbus-pdu'
 import type { DebugTextChunkRequest, DebugTextChunkResult } from '../types'
 
-/** A 0x4F reply PDU, as interface 2 lays it out. */
+/** A 0x65 reply PDU, as interface 2 lays it out. */
 function reply(f: {
   status?: number
   tag?: number
@@ -34,7 +34,7 @@ function reply(f: {
   const width = f.wide ? 2 : 1
   const out = new Uint8Array(16 + f.units.length * width)
   const dv = new DataView(out.buffer)
-  out[0] = 0x4f
+  out[0] = 0x65
   out[1] = f.status ?? 0x7e
   out[2] = f.tag ?? 17
   out[3] = f.forced ? 1 : 0
@@ -64,10 +64,10 @@ function target(value: () => string, cap: number, frame: number, wide = false) {
   return { fetch, requests }
 }
 
-describe('FC 0x4F DEBUG_GET_TEXT', () => {
+describe('FC 0x65 DEBUG_GET_TEXT', () => {
   describe('PDU', () => {
-    it('builds [0x4F][arr][elem u16][offset u16][max u16], big-endian', () => {
-      expect(Array.from(buildGetTextRequest((3 << 16) | 0x0102, 0x0304, 0x0506))).toEqual([0x4f, 3, 1, 2, 3, 4, 5, 6])
+    it('builds [0x65][arr][elem u16][offset u16][max u16], big-endian', () => {
+      expect(Array.from(buildGetTextRequest((3 << 16) | 0x0102, 0x0304, 0x0506))).toEqual([0x65, 3, 1, 2, 3, 4, 5, 6])
     })
 
     it('parses the header and the data', () => {
@@ -97,11 +97,11 @@ describe('FC 0x4F DEBUG_GET_TEXT', () => {
     })
 
     it('reports a status refusal with its status, sent short', () => {
-      expect(parseGetTextResponse(new Uint8Array([0x4f, 0x81]))).toMatchObject({ success: false, status: 0x81 })
+      expect(parseGetTextResponse(new Uint8Array([0x65, 0x81]))).toMatchObject({ success: false, status: 0x81 })
     })
 
     it('reads a Modbus exception as a target that does not know the code', () => {
-      expect(parseGetTextResponse(new Uint8Array([0xcf, 0x01]))).toMatchObject({ success: false, unsupported: true })
+      expect(parseGetTextResponse(new Uint8Array([0xe5, 0x01]))).toMatchObject({ success: false, unsupported: true })
     })
 
     it('tells the RTU framer the PDU length once the header is in', () => {
@@ -113,7 +113,7 @@ describe('FC 0x4F DEBUG_GET_TEXT', () => {
       expect(getTextPduLength(refusal.subarray(0, 2), false)).toBeNull()
       expect(getTextPduLength(refusal, false)).toBe(16)
       // A plain Modbus exception from a transport layer is two bytes.
-      expect(getTextPduLength(new Uint8Array([0xcf, 0x01]), false)).toBe(2)
+      expect(getTextPduLength(new Uint8Array([0xe5, 0x01]), false)).toBe(2)
     })
   })
 
@@ -194,9 +194,9 @@ describe('FC 0x4F DEBUG_GET_TEXT', () => {
       expect(seen).toEqual([DEBUG_TEXT_PROBE_TIMEOUT_MS, undefined])
     })
 
-    it('bare-metal: an older firmware version is never sent 0x4F', async () => {
+    it('bare-metal: an older firmware version is never sent 0x65', async () => {
       const getTextChunk = jest.fn(chunkFor('q'))
-      const getVersion = jest.fn(() => Promise.resolve({ success: true, version: '4.2.7' }))
+      const getVersion = jest.fn(() => Promise.resolve({ success: true, version: '4.2.8' }))
       const channel: DebugTextChannel = { getTextChunk, getVersion }
       expect(await readDebugTextFromChannel(channel, 1, false)).toMatchObject({ success: false, unsupported: true })
       expect(await readDebugTextFromChannel(channel, 1, false)).toMatchObject({ success: false, unsupported: true })
@@ -207,7 +207,7 @@ describe('FC 0x4F DEBUG_GET_TEXT', () => {
     it('bare-metal: a newer firmware is read in chunks', async () => {
       const channel: DebugTextChannel = {
         getTextChunk: chunkFor('k'.repeat(300), 250),
-        getVersion: () => Promise.resolve({ success: true, version: '4.2.8' }),
+        getVersion: () => Promise.resolve({ success: true, version: '4.2.9' }),
       }
       expect(await readDebugTextFromChannel(channel, 1, false)).toMatchObject({ success: true, len: 300 })
     })
@@ -218,11 +218,12 @@ describe('FC 0x4F DEBUG_GET_TEXT', () => {
 
     it.each([
       ['4.2.7', false],
-      ['4.2.8', true],
+      ['4.2.8', false],
+      ['4.2.9', true],
       ['4.3.0', true],
       ['5.0.0', true],
       ['garbage', false],
-    ])('firmware %s supports 0x4F: %s', (version, expected) => {
+    ])('firmware %s supports 0x65: %s', (version, expected) => {
       expect(firmwareSupportsDebugText(version)).toBe(expected)
     })
   })

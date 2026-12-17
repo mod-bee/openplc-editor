@@ -117,7 +117,7 @@ export type DeviceLicenseState =
    *               paid to pay again is the worst outcome this union exists to
    *               prevent.
    */
-  | { state: 'unlicensed'; entitlementChecked: boolean; backendReason?: string }
+  | { state: 'unlicensed'; entitlementChecked: boolean; backendReason?: string; detail?: string }
   /**
    * The running firmware reports no licence storage.
    *
@@ -285,7 +285,7 @@ export interface DevicePort {
   refreshLicense?(request: DeviceLicenseRequest): Promise<DeviceLicenseReport>
 
   /**
-   * Per-task timing of a board in RTOS mode (FC 0x4e), over the held device
+   * Per-task timing of a board in RTOS mode (FC 0x64), over the held device
    * link. `resetWindow` starts a new statistics window after this read.
    *
    * Optional: only platforms that hold a device link implement it. Editor:

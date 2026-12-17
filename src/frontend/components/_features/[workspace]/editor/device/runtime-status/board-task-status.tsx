@@ -1,6 +1,6 @@
 /**
  * Runtime Status for a baremetal board in RTOS mode: each task's timing, read
- * over the held device link (FC 0x4e) and shown in the scan-cycle table a
+ * over the held device link (FC 0x64) and shown in the scan-cycle table a
  * runtime's statistics use, plus the board's services and memory. Whether it
  * runs RTOS mode is the board's answer, not the project's setting.
  */

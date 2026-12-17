@@ -252,7 +252,7 @@ struct StatsSnapshot {
 };
 
 static TaskWindow     s_window[RTOS_MAX_WORKERS];   // the dispatcher's own
-static StatsSnapshot  s_published;                  // what FC 0x4E reads
+static StatsSnapshot  s_published;                  // what FC 0x64 reads
 static plc_os_mutex_t s_stats_lock = nullptr;
 static bool           s_reset_requested = false;
 
@@ -419,7 +419,7 @@ size_t plc_rtos_encode_stats(uint8_t *out, size_t capacity, uint8_t first, bool 
         put_u32(p, s_workers[i].stack);
         (*task_count)++;
     }
-    *p++ = 2;   // services: A (Modbus, debugger, discovery), B (OPC-UA, S7)
+    *p++ = 2;   // services: A (Modbus, debugger, discovery), B (OPC-UA, S7, Modbus master, HMI)
     for (int i = 0; i < 2; ++i) {
         put_u32(p, snap.service_iter_max_us[i]);
         put_u32(p, snap.service_busy[i]);
@@ -635,6 +635,25 @@ void plc_rtos_count_busy(void)
     __atomic_add_fetch(&s_service_busy[slot], 1, __ATOMIC_RELAXED);
 }
 
+// Made by plc_rtos_start() only where the services have tasks of their own.
+static plc_os_mutex_t s_hmi_lock = nullptr;
+
+void plc_rtos_hmi_lock(void)
+{
+    if (s_hmi_lock) plc_os_mutex_lock(s_hmi_lock);
+}
+
+void plc_rtos_hmi_unlock(void)
+{
+    if (s_hmi_lock) plc_os_mutex_unlock(s_hmi_lock);
+}
+
+uint32_t plc_rtos_service_b_stack_free(void)
+{
+    const plc_os_task_t task = s_service_b ? s_service_b : s_service_a;
+    return task ? plc_os_task_stack_free_bytes(task) : 0;
+}
+
 // ---------------------------------------------------------------------------
 // Modbus: the lock each function code needs
 // ---------------------------------------------------------------------------
@@ -722,18 +741,30 @@ void plc_rtos_run_pdu(uint8_t fc, plc_rtos_hook_t pdu_body)
         return;
     }
 
-    // Codes that reach HAL or package code (device id, license store,
-    // bootloader, lock): that code assumes a single caller, and the HAL's caller
-    // is the dispatcher, which holds the image lock while it drives it.
+    // Codes that reach HAL or package code (device id, license store, board
+    // id, bootloader, lock): that code assumes a single caller, and the HAL's
+    // caller is the dispatcher, which holds the image lock while it drives it.
     case MB_FC_DEBUG_GET_DEVICE_ID:
     case MB_FC_DEBUG_WRITE_LICENSE:
     case MB_FC_DEBUG_READ_LICENSE:
+    case MB_FC_PROVISION_BOARD_ID:
     case MB_FC_REBOOT_BOOTLOADER:
     case MB_FC_GET_LOCK_STATE:
         runtime_rtos_image_lock();
         pdu_body();
         runtime_rtos_image_unlock();
         return;
+
+#ifdef HMI_TEST_READOUT
+    // The HMI host's display list and counters, which service B's HMI pass
+    // rewrites.
+    case MB_FC_HMI_GET_DL:
+    case MB_FC_HMI_GET_STATS:
+        plc_rtos_hmi_lock();
+        pdu_body();
+        plc_rtos_hmi_unlock();
+        return;
+#endif
 
     // Static tables, single-word reads, the statistics snapshot, or a published
     // request (run/stop): no lock.
@@ -764,6 +795,12 @@ void plc_rtos_start(const plc_rtos_config_t *config)
     runtime_rtos_init();
     s_stats_lock = plc_os_mutex_create();
     if (!s_stats_lock) runtime_rtos_fault();
+#if !defined(PLC_OS_ONE_SERVICE_TASK)
+    if (s_config.service_b) {
+        s_hmi_lock = plc_os_mutex_create();
+        if (!s_hmi_lock) runtime_rtos_fault();
+    }
+#endif
     make_bus_locks();
 #if defined(STRUCPP_THREADED) && defined(STRUCPP_PLATFORM_THREADS)
     if (!plc_os_platform_locks_ready()) runtime_rtos_fault();
@@ -792,7 +829,8 @@ void plc_rtos_start(const plc_rtos_config_t *config)
         runtime_rtos_fail(RUNTIME_FAULT_SERVICE_CREATE, RUNTIME_FAULT_NO_TASK);
 #if !defined(PLC_OS_ONE_SERVICE_TASK)
     if (s_config.service_b &&
-        !plc_os_task_create(service_b_main, nullptr, "plc_protocols", OPENPLC_RTOS_SERVICE_B_STACK,
+        !plc_os_task_create(service_b_main, nullptr, "plc_protocols",
+                            s_config.service_b_stack ? s_config.service_b_stack : OPENPLC_RTOS_SERVICE_B_STACK,
                             OPENPLC_RTOS_SERVICE_B_PRIORITY, service_core, &s_service_b))
         runtime_rtos_fail(RUNTIME_FAULT_SERVICE_CREATE, RUNTIME_FAULT_NO_TASK);
 #endif

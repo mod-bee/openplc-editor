@@ -1,6 +1,6 @@
 /**
  * `debug read` returns a STRING longer than the 126-character watch window in
- * full, through FC 0x4F, and keeps the window on a target without it (E7).
+ * full, through FC 0x65, and keeps the window on a target without it (E7).
  */
 import { TextDecoder as NodeTextDecoder } from 'node:util'
 
@@ -25,14 +25,14 @@ function windowBytes(): Uint8Array {
   return buf
 }
 
-/** An FC 0x4F reply for VALUE, at most 250 characters a chunk. */
+/** An FC 0x65 reply for VALUE, at most 250 characters a chunk. */
 function textReply(request: DebugTextChunkRequest): Uint8Array {
   const units = Array.from(VALUE.slice(request.offset, request.offset + Math.min(request.max, 250)), (c) =>
     c.charCodeAt(0),
   )
   const out = new Uint8Array(16 + units.length)
   const dv = new DataView(out.buffer)
-  out[0] = 0x4f
+  out[0] = 0x65
   out[1] = 0x7e
   dv.setUint16(4, 320)
   dv.setUint16(6, VALUE.length)
@@ -66,7 +66,7 @@ function core(withText: boolean) {
     getVariablesList: () => Promise.resolve({ success: true, tick: 1, lastIndex: 0, data: windowBytes() }),
     setVariable: () => Promise.resolve({ success: true }),
     getMd5Hash: () => Promise.resolve({ success: true, md5: 'abc', targetEndian: 'le' as const }),
-    getVersion: () => Promise.resolve({ success: true, version: withText ? '4.2.8' : '4.2.7' }),
+    getVersion: () => Promise.resolve({ success: true, version: withText ? '4.2.9' : '4.2.8' }),
     getTextChunk: (request: DebugTextChunkRequest) => Promise.resolve(parseGetTextResponse(textReply(request))),
   }
   return new SessionCore({
@@ -90,7 +90,7 @@ describe('debug read of a long STRING', () => {
     expect(reply).toMatchObject({ ok: true, data: { kind: 'read', values: [{ name: 'main:line', value: VALUE }] } })
   })
 
-  it('keeps the 126-character window on firmware without FC 0x4F', async () => {
+  it('keeps the 126-character window on firmware without FC 0x65', async () => {
     const reply = await core(false).handle({ id: 1, kind: 'read', names: ['main:line'] })
     expect(reply).toMatchObject({ ok: true, data: { values: [{ value: VALUE.slice(0, 126) }] } })
   })

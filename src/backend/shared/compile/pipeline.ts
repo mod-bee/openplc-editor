@@ -20,6 +20,7 @@
  * `emit` callback (progress events).  No disk I/O, no globals.
  */
 
+import { generateModbusMasterHeader } from '../../../frontend/utils/modbus-master/generate-modbus-master-header'
 import { buildOpcUaRuntimeConfig, generateOpcUaHeaderContent } from '../../../frontend/utils/opcua'
 import type { S7CommSlaveConfigLike } from '../../../frontend/utils/s7comm'
 import { generateS7CommHeaderContent } from '../../../frontend/utils/s7comm'
@@ -31,9 +32,20 @@ import type {
   PlatformLog,
   RuntimeV4Bundle,
 } from '../../../middleware/shared/ports/compiler-platform-port'
+import type { HmiBuildSources } from '../../../middleware/shared/ports/hmi-preview-types'
 import type { VersionSubstitution } from '../../../middleware/shared/ports/library-types'
 import type { StructuredCompileError } from '../../../middleware/shared/ports/types'
 import { composeRuntimeV4Bundle } from '../../../middleware/shared/utils/library/compose-runtime-v4-bundle'
+import {
+  checkModbusMaster,
+  isModbusRemoteDevice,
+  type MasterIssue,
+  type MasterTarget,
+  resolveModbusMasterProfile,
+  resolveRs485Pins,
+  type Rs485Board,
+  storedRs485Pins,
+} from '../../../middleware/shared/utils/modbus-master-profile'
 import { resolveModbusServerProfile } from '../../../middleware/shared/utils/modbus-server-profile'
 import {
   buildDebugOwnerRanges,
@@ -55,6 +67,7 @@ import {
   resolveAddressProducerCapabilities,
   resolveTargetCapabilities,
 } from '../../../middleware/shared/utils/target-capabilities'
+import { resolveHmiPanel } from '../../../middleware/shared/utils/target-capabilities/hmi-panel'
 import type { BoardHalsCompileEntry } from '../firmware/build-arduino-cli-args'
 import { buildArduinoCliCompileArgs } from '../firmware/build-arduino-cli-args'
 import { isRetainConfigCapableRuntime, MIN_RETAIN_CONFIG_RUNTIME_VERSION } from '../firmware/runtime-version-gate'
@@ -64,6 +77,8 @@ import {
   describeVppRuntimeMismatch,
   isStrucppCompatibleRuntime,
 } from '../firmware/runtime-version-gate'
+import { composeHmiFirmware } from '../hmi/firmware/compose-hmi-firmware'
+import { hmiRamOverflowMessage } from '../hmi/firmware/ram-overflow'
 import { projectAndLibraryTypeNames } from '../library/inject-library-blocks'
 import { buildKnownPous, emitCompileErrorEvents } from '../library/program-build-helpers'
 import { runProgramBuildPipeline } from '../library/program-build-pipeline'
@@ -81,6 +96,7 @@ import type { DevicePin } from '../types/PLC/devices'
 import type { PLCProjectData } from '../types/PLC/open-plc'
 import { isSafeRelativePath } from '../utils/path-safety'
 import { materialiseOpcUaCredentials } from './opcua-credentials'
+import { buildSimulatorWasmRequest, SIMULATOR_CXX_FLAGS } from './steps/build-simulator-wasm-request'
 import { buildCBlocksFromPous, composeFirmwareBundle } from './steps/compose-firmware-bundle'
 import {
   computeIoImage,
@@ -93,12 +109,24 @@ import {
   IMAGE_AREAS_RUNTIME_V4,
 } from './steps/compute-io-image'
 import { generateRuntimeConfs } from './steps/generate-confs'
-import { generateDefinesContent } from './steps/generate-defines'
+import { generateDefinesContent, generateProgramMd5Header } from './steps/generate-defines'
 import { generateImageConf } from './steps/generate-image-conf'
 import { generateRetainConf } from './steps/generate-retain-conf'
 import { generateRtosConfigContent, runtimeCanBeThreaded } from './steps/generate-rtos-config'
 import { generateVppConfigContent } from './steps/generate-vpp-config'
-import { narrowModbusTransports, selectModbusServer } from './steps/modbus-defines'
+import { buildHmiArtefactStep, HMI_UNSUPPORTED_RUNTIME, hmiNoPanelMessage } from './steps/hmi-artefact'
+import {
+  isBuildNetworkEnabled,
+  narrowModbusTransports,
+  resolveServedRtuUart,
+  selectModbusServer,
+} from './steps/modbus-defines'
+import { simulatorLibraryUnits } from './steps/simulator-library-units'
+import {
+  type ResourceLibrary,
+  type ResourceLibraryFile,
+  simulatorPrecompiledResourceError,
+} from './steps/simulator-resource-libraries'
 import { findEmptyFbdVariables } from './steps/validate-empty-variables'
 
 // ---------------------------------------------------------------------------
@@ -121,8 +149,10 @@ export interface PipelineProgressEvent {
     | 'firmware-bundle'
     | 'runtime-v4-bundle'
     | 'build-output'
+    | 'hmi'
     | 'embed-c-blocks'
     | 'arduino-compile'
+    | 'simulator-compile'
     | 'runtime-version'
     | 'upload'
     | 'done'
@@ -152,6 +182,10 @@ export interface BoardHalsBuildEntry extends BoardHalsCompileEntry {
   serialPorts?: string[]
   defaultSerial?: string
   networkInterfaces?: string[]
+  /** RS-485 enable pin the package fixes per UART, from the manifest's `rs485FixedPins`. */
+  rs485FixedPins?: Record<string, string>
+  /** True when the board takes RS-485 pins per UART (`BoardBuildInfo.perUartAware`). Absent → legacy board. */
+  perUartAware?: boolean
   /** The manifest's `defaults.pins.pull`, forwarded to `generateDefinesContent` for `PINPULL_DIN`. */
   pinPull?: import('../../../middleware/shared/ports/types').PinPullSpec
   /** Prebuilt arduino-hal (provisioning="prebuilt"): the precompiled Arduino
@@ -201,7 +235,7 @@ export interface RunCompilePipelineArgs {
    *  Simulator'`, `'OpenPLC Runtime v4 (RPi)'`, `'Arduino Mega 2560'`). */
   boardTarget: string
   /** Runtime identifier from the matching `hals.json` entry:
-   *  `'simulator'` (avr8js), `'arduino-cli'` (direct Arduino board),
+   *  `'simulator'` (OpenPLC Simulator), `'arduino-cli'` (direct Arduino board),
    *  `'openplc-compiler'` (runtime v4 vPLC). */
   boardRuntime: string
   /** Resolved `hals.json` entry for `boardTarget`.  Carries the
@@ -338,6 +372,12 @@ export interface RunCompilePipelineArgs {
   /** Where to tell the user how to repair a missing core when arduino-cli fails on one.
    *  Absent means no hint, for hosts that do not install cores. */
   dependencyHintSurface?: DependencyHintSurface
+  /** The project's HMI (`hmiBuildSources`), null when it has no screens. Runtime v4 builds ship it as `hmi/`; the
+   *  simulator leaves it out; any other target without an `hmi` capability refuses it before compiling. */
+  hmi: HmiBuildSources | null
+  /** Compiles the HMI's test-only display-list readout (function codes 0x4F, 0x50) into a board firmware with a
+   *  panel. Only `openplc-cli compile --hmi-test-readout` sets it. */
+  hmiTestReadout?: boolean
 }
 
 export interface RunCompilePipelineResult {
@@ -345,14 +385,13 @@ export interface RunCompilePipelineResult {
   /** Structured strucpp diagnostics from this run.  Carries
    *  the per-error events the renderer's navigation keys off. */
   errors?: StructuredCompileError[]
-  /** Compiled firmware bytes when the pipeline reached the
-   *  arduino-cli compile step successfully.  `undefined` when the
-   *  pipeline targeted runtime v4 (no arduino-cli step) or failed
-   *  before compile.  Caller decides what to do with these bytes
-   *  (editor: write to `Baremetal.ino.hex`; web: feed avr8js). */
+  /** Compiled firmware: the WebAssembly module for the simulator, the
+   *  arduino-cli output for a board when it produced a `.hex`.
+   *  `undefined` when the pipeline targeted runtime v4 or failed
+   *  before compile. */
   binary?: Uint8Array
   /** MD5 of the strucpp-compiled `program.st`.  Echoed back so
-   *  callers can use it as a cache key (defines.h PROGRAM_MD5
+   *  callers can use it as a cache key (program_md5.h PROGRAM_MD5
    *  refers to it). */
   md5?: string
   /** `true` when an upload step ran successfully (runtime v4 upload,
@@ -388,6 +427,19 @@ function bailError(
   return { success: false, errors }
 }
 
+/** Emits every error of `issues` at `stage`, then stops the pipeline on the last one. */
+function bailIssues(
+  emit: (event: PipelineProgressEvent) => void,
+  stage: PipelineProgressEvent['stage'],
+  issues: MasterIssue[],
+): RunCompilePipelineResult {
+  const errors = issues.filter((issue) => issue.severity === 'error')
+  for (const issue of errors.slice(0, -1)) {
+    emit({ stage, message: issue.message, level: 'error' })
+  }
+  return bailError(emit, stage, errors[errors.length - 1]?.message ?? 'Stopping compilation process.')
+}
+
 // ---------------------------------------------------------------------------
 // The pipeline
 // ---------------------------------------------------------------------------
@@ -400,10 +452,11 @@ function bailError(
  *   - Runtime v4 (openplc-compiler runtime): preprocess → ST →
  *     strucpp → confs → composeRuntimeV4Bundle → version check →
  *     uploadRuntimeV4.
- *   - Simulator (avr8js):                   preprocess → ST →
- *     strucpp → defines → composeFirmwareBundle → compileArduino →
- *     return hex.
- *   - Arduino direct (physical board):     same as simulator, then
+ *   - Simulator:                            preprocess → ST →
+ *     strucpp → defines → composeFirmwareBundle → compileToWasm →
+ *     return the module.
+ *   - Arduino direct (physical board):     preprocess → ST → strucpp →
+ *     defines → composeFirmwareBundle → compileArduino, then
  *     uploadArduinoBoard.
  *   - Runtime v3 (legacy):                  preprocess → ST →
  *     strucpp → embed c-blocks → uploadRuntimeV3.
@@ -422,13 +475,10 @@ function bailError(
  * same-named folder from two archives the later wins, and archive order is
  * fixed.
  */
-function collectLibraryResources(
-  projectData: PLCProjectData,
-  libraryArchives: unknown[],
-): Array<{ name: string; files: Array<{ path: string; content: string }> }> {
+function collectLibraryResources(projectData: PLCProjectData, libraryArchives: unknown[]): ResourceLibrary[] {
   const enabled = new Set((projectData.libraries ?? []).map((ref) => ref.name))
 
-  const byLibrary = new Map<string, Map<string, string>>()
+  const byLibrary = new Map<string, { library: string; files: Map<string, ResourceLibraryFile> }>()
 
   /**
    * One source's folders, kept apart until that source is fully collected.
@@ -439,13 +489,15 @@ function collectLibraryResources(
    * Arduino dependency is ordinary, so the later folder replaces the earlier
    * one whole.
    */
-  const collect = (resources: readonly unknown[]): void => {
-    const staged = new Map<string, Map<string, string>>()
+  const collect = (resources: readonly unknown[], library?: string): void => {
+    const staged = new Map<string, Map<string, ResourceLibraryFile>>()
     for (const resource of resources) {
       // An archive is external data; a record missing its path or content is
       // skipped rather than allowed to abort the compile.
       if (typeof resource !== 'object' || resource === null) continue
-      const { path, content } = resource as { path?: unknown; content?: unknown }
+      const path: unknown = Reflect.get(resource, 'path')
+      const content: unknown = Reflect.get(resource, 'content')
+      const encoding: unknown = Reflect.get(resource, 'encoding')
       if (typeof path !== 'string' || typeof content !== 'string') continue
       // These paths come off an installed archive and become files under the
       // build directory, so they are checked before they are used as one.
@@ -456,12 +508,17 @@ function collectLibraryResources(
       const name = path.slice(0, separator)
       let files = staged.get(name)
       if (!files) {
-        files = new Map<string, string>()
+        files = new Map<string, ResourceLibraryFile>()
         staged.set(name, files)
       }
-      files.set(path.slice(separator + 1), content)
+      const inFolder = path.slice(separator + 1)
+      files.set(inFolder, {
+        path: inFolder,
+        content,
+        ...(encoding === 'base64' ? { encoding: 'base64' as const } : {}),
+      })
     }
-    for (const [name, files] of staged) byLibrary.set(name, files)
+    for (const [name, files] of staged) byLibrary.set(name, { library: library ?? name, files })
   }
 
   for (const archive of enabled.size === 0 ? [] : libraryArchives) {
@@ -469,7 +526,7 @@ function collectLibraryResources(
     const { manifest, resources } = archive as { manifest?: unknown; resources?: unknown }
     const archiveName = (manifest as { name?: unknown } | undefined)?.name
     if (typeof archiveName !== 'string' || !enabled.has(archiveName)) continue
-    collect(Array.isArray(resources) ? resources : [])
+    collect(Array.isArray(resources) ? resources : [], archiveName)
   }
 
   // A library project does not list itself, so its own resources arrive here
@@ -477,10 +534,7 @@ function collectLibraryResources(
   const own = (projectData as { ownLibraryResources?: unknown }).ownLibraryResources
   collect(Array.isArray(own) ? own : [])
 
-  return [...byLibrary].map(([name, files]) => ({
-    name,
-    files: [...files].map(([path, content]) => ({ path, content })),
-  }))
+  return [...byLibrary].map(([name, { library, files }]) => ({ name, library, files: [...files.values()] }))
 }
 
 /**
@@ -587,6 +641,8 @@ async function runCompilePipelineInner(
     vendorScreenData,
     editorVersion,
     dependencyHintSurface,
+    hmi,
+    hmiTestReadout,
   } = args
 
   // Resolve the board's effective capabilities from `boardEntry`.
@@ -596,6 +652,10 @@ async function runCompilePipelineInner(
   // optional vpp flag) is compatible — the resolver only reads
   // those fields and treats unknowns as missing.
   const targetCapabilities = resolveTargetCapabilities(boardEntry)
+
+  if (hmi && !isRuntimeV4 && !isSimulator && !targetCapabilities.hmi) {
+    return bailError(emit, 'validate', hmiNoPanelMessage(boardTarget))
+  }
 
   // ---------------------------------------------------------------------
   // Step 0a: Size the I/O image from the project, and refuse a located
@@ -711,6 +771,9 @@ async function runCompilePipelineInner(
   }
   const originalCppPous = processedData.originalCppPous ?? []
   const libraryResources = collectLibraryResources(projectData, libraryArchives)
+  // Precompiled resource code is machine code for a board: refused before the long part of the build.
+  const precompiledError = isSimulator ? simulatorPrecompiledResourceError(libraryResources) : null
+  if (precompiledError !== null) return bailError(emit, 'validate', precompiledError)
 
   // A build the user put in RTOS mode that RTOS mode cannot schedule fails here,
   // before the long part of the build. On the default it falls back to the
@@ -864,6 +927,69 @@ async function runCompilePipelineInner(
         }
       })
 
+  const masterTarget: MasterTarget = isRuntimeV3
+    ? 'runtime-v3'
+    : isSimulator
+      ? 'simulator'
+      : isRuntimeV4
+        ? 'runtime-v4'
+        : 'baremetal'
+  const masterProfile = resolveModbusMasterProfile(
+    {
+      ...(boardEntry.compiler ? { compiler: boardEntry.compiler } : {}),
+      ...(boardEntry.serialPorts ? { serialPorts: boardEntry.serialPorts } : {}),
+      ...(boardEntry.defaultSerial ? { defaultSerial: boardEntry.defaultSerial } : {}),
+    },
+    targetCapabilities,
+  )
+  const rs485Board: Rs485Board = {
+    ...(boardEntry.serialPorts ? { serialPorts: boardEntry.serialPorts } : {}),
+    ...(boardEntry.rs485FixedPins ? { rs485FixedPins: boardEntry.rs485FixedPins } : {}),
+    perUartAware: boardEntry.perUartAware === true,
+  }
+  const remoteDevices = processedData.remoteDevices ?? []
+  const rtuServerUart =
+    masterTarget === 'baremetal' ? resolveServedRtuUart(modbusServer, boardEntry.defaultSerial) : null
+  const rs485Pins =
+    masterTarget === 'baremetal' ? resolveRs485Pins(vppModbusState ?? {}, rs485Board, rtuServerUart) : {}
+  const masterIssues = checkModbusMaster({
+    devices: remoteDevices,
+    profile: masterProfile,
+    board: {
+      ...(boardEntry.serialPorts ? { serialPorts: boardEntry.serialPorts } : {}),
+      ...(boardEntry.defaultSerial ? { defaultSerial: boardEntry.defaultSerial } : {}),
+      rs485Pins: masterTarget === 'baremetal' ? storedRs485Pins(vppModbusState ?? {}, rs485Board, rtuServerUart) : {},
+    },
+    rtuServerUart,
+    networkEnabled:
+      masterTarget !== 'baremetal' ||
+      (vppModbusState !== undefined && isBuildNetworkEnabled(vppModbusState, modbusServer)),
+    target: masterTarget,
+    hasRemoteDevices: remoteDevices.length > 0,
+    boardTarget,
+  })
+  for (const issue of masterIssues) {
+    if (issue.severity === 'warning') emit({ stage: 'validate', message: issue.message, level: 'warning' })
+  }
+  if (masterIssues.some((issue) => issue.severity === 'error')) {
+    return bailIssues(emit, 'validate', masterIssues)
+  }
+
+  let modbusMasterConfigH: string | undefined
+  if (masterTarget === 'baremetal' && masterProfile.runsDevices && remoteDevices.some(isModbusRemoteDevice)) {
+    const generated = generateModbusMasterHeader({
+      devices: remoteDevices,
+      profile: masterProfile,
+      board: {
+        ...(boardEntry.serialPorts ? { serialPorts: boardEntry.serialPorts } : {}),
+        ...(boardEntry.defaultSerial ? { defaultSerial: boardEntry.defaultSerial } : {}),
+      },
+      rs485Pins,
+    })
+    if (!generated.ok) return bailIssues(emit, 'validate', generated.issues)
+    modbusMasterConfigH = generated.header
+  }
+
   // ---------------------------------------------------------------------
   // Step 1: Transpile the project IR straight to Structured Text via
   // the platform port.  Both adapters (editor + web) route through
@@ -889,6 +1015,7 @@ async function runCompilePipelineInner(
       emitCompileErrorEvents(
         stResult.errors.map((e) => ({ formatted: e.message, raw: e as unknown as never })),
         (msg, level, compileError) => emit({ stage: 'st', message: msg, level, compileError }),
+        'Structured Text generation failed:',
       )
     }
     return bailError(emit, 'st', 'Failed to generate Structured Text', stResult.errors)
@@ -930,13 +1057,16 @@ async function runCompilePipelineInner(
     missingLibraries,
     hasCBlocks,
     ...(plcDataBlock ? { plcDataBlock: true } : {}),
+    separateLibraryFiles: isSimulator,
   })
   if (strucppResult.splitterFallbackMessage) {
     emit({ stage: 'st', message: strucppResult.splitterFallbackMessage, level: 'info' })
   }
   if (!strucppResult.success) {
-    emitCompileErrorEvents(strucppResult.errors, (msg, level, compileError) =>
-      emit({ stage: 'st', message: msg, level, compileError }),
+    emitCompileErrorEvents(
+      strucppResult.errors,
+      (msg, level, compileError) => emit({ stage: 'st', message: msg, level, compileError }),
+      'STruC++ compilation failed:',
     )
     return bailError(emit, 'strucpp', 'STruC++ compilation failed')
   }
@@ -1139,6 +1269,23 @@ async function runCompilePipelineInner(
       level: 'info',
     })
 
+    if (hmi && versionCheck && !versionCheck.supportsHmi)
+      return bailError(emit, 'runtime-version', HMI_UNSUPPORTED_RUNTIME)
+    const hmiStep = await buildHmiArtefactStep({
+      hmi,
+      runtimeSupportsHmi: versionCheck ? versionCheck.supportsHmi : null,
+      libraryArchives,
+      capabilities: targetCapabilities,
+      debugMapJson,
+      md5,
+      instances,
+      runtimeHeaders: strucppRuntimeHeaders,
+      port,
+      log: makePlatformLog(emit, 'hmi'),
+    })
+    if (!hmiStep.ok) return bailError(emit, 'hmi', 'The HMI could not be built.')
+    Object.assign(bundle, hmiStep.files)
+
     // Write the bundle out BEFORE the compile-only branch, so `compile` and
     // `upload` leave the same artifacts on disk. Until this existed, the bundle
     // only ever reached disk as a side effect of the upload, and a compile-only
@@ -1315,7 +1462,6 @@ async function runCompilePipelineInner(
   const definesH = generateDefinesContent({
     boardEntry,
     devicePinMapping,
-    buildMD5Hash: md5,
     boardRuntime,
     ...(vppModbusState !== undefined ? { vppModbusState } : {}),
     ...(modbusServer !== undefined ? { modbusServer } : {}),
@@ -1324,6 +1470,7 @@ async function runCompilePipelineInner(
     // too. Harmless only for as long as every package declares `Serial`.
     ...(boardEntry.defaultSerial ? { defaultSerial: boardEntry.defaultSerial } : {}),
     ...(boardEntry.networkInterfaces ? { networkInterfaces: boardEntry.networkInterfaces } : {}),
+    rs485Board,
     ...(strucppResult.retainBlobSize !== null ? { retainBlobSize: strucppResult.retainBlobSize } : {}),
     // Only for a target we actually size. Runtime v3 and the simulator keep
     // openplc.h's own fallbacks, so their defines.h is unchanged.
@@ -1501,9 +1648,10 @@ async function runCompilePipelineInner(
         profile: rtosProfile,
         workers: strucppThreaded ? tasks.length : 1,
         workerStacks: strucppThreaded ? tasks.map((task) => task.stack) : [sharedWorkerStack(tasks)],
-        serviceB: [opcuaConfigH, s7commConfigH].some((header) =>
-          /^#define (OPCUA|S7COMM)_ENABLED 1$/m.test(header ?? ''),
-        ),
+        serviceB:
+          [opcuaConfigH, s7commConfigH].some((header) => /^#define (OPCUA|S7COMM)_ENABLED 1$/m.test(header ?? '')) ||
+          /^#define MB_MASTER_ENABLED 1$/m.test(modbusMasterConfigH ?? '') ||
+          (hmi !== null && !isSimulator && resolveHmiPanel(targetCapabilities.hmi) !== null),
         lockedGlobals:
           strucppThreaded && rtosProfile.threads === 'platform'
             ? (processedData.configuration.resource.globalVariables?.length ?? 0)
@@ -1538,6 +1686,37 @@ async function runCompilePipelineInner(
         level: 'info',
       })
     }
+  }
+
+  const hmiPanel = isSimulator ? null : resolveHmiPanel(targetCapabilities.hmi)
+  let hmiFiles: Record<string, string> | undefined
+  let hmiDefines = ''
+  if (hmi && hmiPanel) {
+    const hmiLog = makePlatformLog(emit, 'hmi')
+    hmiLog(`Building the HMI for the board's panel (${hmi.screens.length} screen(s))...`, 'info')
+    const composed = await composeHmiFirmware({
+      sources: hmi,
+      panel: hmiPanel,
+      libraries: libraryArchives,
+      capabilities: targetCapabilities,
+      debugMapJson,
+      md5,
+      instances: (projectData.configuration?.resource?.instances ?? []).map((inst) => ({
+        name: inst.name,
+        program: inst.program,
+      })),
+      hmiSources: await port.readHmiSources(),
+      testReadout: hmiTestReadout === true,
+    })
+    const where = (d: { file: string; line?: number }) => (d.line === undefined ? d.file : `${d.file}:${d.line}`)
+    for (const w of composed.warnings) hmiLog(`${where(w)}: ${w.message}`, 'warning')
+    if (!composed.ok) {
+      for (const e of composed.errors) hmiLog(`${where(e)}: ${e.message}`, 'error')
+      return bailError(emit, 'hmi', 'The HMI could not be built.')
+    }
+    hmiLog(`HMI built: ${composed.tags.length} PLC variable(s)`, 'info')
+    hmiFiles = composed.files
+    hmiDefines = composed.defines
   }
 
   // Compose firmware bundle (firmware skeleton + strucpp output +
@@ -1580,23 +1759,28 @@ async function runCompilePipelineInner(
   // One build of the firmware, in RTOS mode or as the single loop: compose
   // the bundle, build the arduino-cli argv with the shared helper, and compile
   // it through the platform port.
-  const compileFirmware = async (inRtosMode: boolean, log: PlatformLog) => {
-    const entry = inRtosMode ? rtosBuildEntry : firmwareEntry
-    // The editor's port builds its flags from the board plus these, not from `entry`.
-    const extraFlags = [...plcDataFlags, ...(inRtosMode ? rtosExtraFlags : [])]
-    const files = composeFirmwareBundle({
+  const composeFiles = (inRtosMode: boolean) =>
+    composeFirmwareBundle({
       strucppFiles: strucppFilesMap,
       libraryResources,
       cBlocks,
-      definesH,
+      definesH: definesH + hmiDefines,
+      programMd5H: generateProgramMd5Header(md5),
       libraryHeaders,
       vppConfigH,
       opcuaConfigH,
       s7commConfigH,
+      modbusMasterConfigH,
       rtosConfigH: inRtosMode ? rtosConfigH : undefined,
       strucppThreaded: inRtosMode && strucppThreaded,
       firmwareSkeleton,
+      hmiFiles,
     })
+  const compileFirmware = async (inRtosMode: boolean, log: PlatformLog) => {
+    const entry = inRtosMode ? rtosBuildEntry : firmwareEntry
+    // The editor's port builds its flags from the board plus these, not from `entry`.
+    const extraFlags = [...plcDataFlags, ...(inRtosMode ? rtosExtraFlags : [])]
+    const files = composeFiles(inRtosMode)
     const argv = buildArduinoCliCompileArgs(entry, {
       sketchPath: 'examples/Baremetal/Baremetal.ino',
       libraryPath: 'src',
@@ -1622,6 +1806,15 @@ async function runCompilePipelineInner(
   }
 
   emit({ stage: 'firmware-bundle', message: 'Composing firmware bundle...', level: 'info' })
+  // The simulator compiles the single-loop bundle to WebAssembly; no arduino-cli, so text files only: a resource
+  // library's `.a` that reaches here is one its sources stand in for (checked above).
+  if (isSimulator) {
+    const simulatorFiles = Object.fromEntries(
+      Object.entries(composeFiles(false)).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
+    )
+    return compileSimulatorModule(simulatorFiles, libraryArchives, port, emit, md5)
+  }
+
   emit({ stage: 'arduino-compile', message: 'Compiling Arduino firmware...', level: 'info' })
   // Every line arduino-cli prints, for the missing core / header hint below.
   const compileOutput: string[] = []
@@ -1685,37 +1878,20 @@ async function runCompilePipelineInner(
       emitCompileErrorEvents(
         compileResult.errors.map((e) => ({ formatted: e.message, raw: e as unknown as never })),
         (msg, level, compileError) => emit({ stage: 'arduino-compile', message: msg, level, compileError }),
+        'Arduino compilation failed:',
       )
     }
+    const output = [...compileOutput, ...(compileResult.errors ?? []).map((e) => e.message)].join('\n')
+    const hmiRam = hmiFiles ? hmiRamOverflowMessage(output) : null
+    if (hmiRam) return bailError(emit, 'arduino-compile', hmiRam, compileResult.errors)
     const failed = bailError(emit, 'arduino-compile', 'Arduino compilation failed', compileResult.errors)
     if (dependencyHintSurface) {
-      const output = [...compileOutput, ...(compileResult.errors ?? []).map((e) => e.message)].join('\n')
       if (detectsMissingArduinoCore(output)) {
-        const hint = missingArduinoCoreHint({ simulator: isSimulator, surface: dependencyHintSurface })
+        const hint = missingArduinoCoreHint({ surface: dependencyHintSurface })
         emit({ stage: 'error', message: hint, level: 'error' })
       }
     }
     return failed
-  }
-
-  // Simulator: avr8js needs the Intel HEX bytes in memory.  The
-  // editor adapter reads `Baremetal.ino.hex` off disk for AVR builds;
-  // if it's missing here the compile silently succeeded but produced
-  // no .hex, which would crash the simulator loader downstream.
-  // Surface a precise error instead.  Non-simulator branches don't
-  // require `binary` — arduino-cli's upload step finds whatever
-  // artefact the core produced (.uf2 / .bin / .hex) on disk directly.
-  if (isSimulator) {
-    if (!compileResult.binary) {
-      return bailError(
-        emit,
-        'arduino-compile',
-        'Simulator build did not produce a .hex artefact.',
-        compileResult.errors,
-      )
-    }
-    emit({ stage: 'done', message: 'Simulator firmware ready', level: 'info' })
-    return { success: true, md5, binary: compileResult.binary, uploaded: false }
   }
 
   await keepBuildOutput('firmware', {
@@ -1767,3 +1943,28 @@ async function runCompilePipelineInner(
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
+
+/** The simulator build: the composed firmware files compiled to one WebAssembly module, with no arduino-cli. */
+async function compileSimulatorModule(
+  firmwareFiles: Record<string, string>,
+  libraryArchives: readonly unknown[],
+  port: CompilerPlatformPort,
+  emit: (event: PipelineProgressEvent) => void,
+  md5: string,
+): Promise<RunCompilePipelineResult> {
+  const libraries = await simulatorLibraryUnits(firmwareFiles, libraryArchives, SIMULATOR_CXX_FLAGS)
+  if (!libraries.ok) return bailError(emit, 'simulator-compile', libraries.error)
+  const built = buildSimulatorWasmRequest(libraries.value.files, libraries.value.units)
+  if (!built.ok) return bailError(emit, 'simulator-compile', built.error)
+  emit({ stage: 'simulator-compile', message: 'Compiling the simulator module...', level: 'info' })
+  const result = await port.compileToWasm(built.request, makePlatformLog(emit, 'simulator-compile'))
+  if (!result.ok) return bailError(emit, 'simulator-compile', 'Simulator compilation failed.')
+  const { units, cached } = result.stats
+  emit({
+    stage: 'simulator-compile',
+    message: `Simulator module compiled: ${units} files (${cached} reused).`,
+    level: 'info',
+  })
+  emit({ stage: 'done', message: 'Simulator firmware ready', level: 'info' })
+  return { success: true, md5, binary: result.wasm, uploaded: false }
+}

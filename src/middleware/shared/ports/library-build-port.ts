@@ -35,7 +35,8 @@
  * the exact pattern.
  */
 
-import type { TranspileToStArgs, TranspileToStResult } from './compiler-platform-port'
+import type { PlatformLog, TranspileToStArgs, TranspileToStResult } from './compiler-platform-port'
+import type { WasmCompileRequest, WasmLibraryObjectsResult } from './wasm-toolchain-types'
 
 /**
  * Outcome of an attempted verification compile.  Verification is
@@ -230,4 +231,19 @@ export interface LibraryBuildPort {
    * want of it.  Optional: a port that leaves it out keys on the target alone.
    */
   resolveVerifyBoard?(target: LibraryVerifyTarget): Promise<string>
+
+  /**
+   * The in-editor WebAssembly toolchain and the files HMI code compiles against, to embed a widget library's compiled
+   * objects in its archive; absent where there is none, and the archive then embeds none.
+   */
+  hmiLibraryObjects?: HmiLibraryObjectsPort
+}
+
+/** What a library build needs to compile a widget library's HMI objects. */
+export interface HmiLibraryObjectsPort {
+  /** Every file under the HMI sources folder by path, as text or bytes. */
+  readHmiSources(): Promise<Record<string, string | Uint8Array>>
+  /** The STruC++ runtime headers by path or file name. */
+  readRuntimeHeaders(): Promise<Record<string, string>>
+  compileLibraryObjects(request: WasmCompileRequest, log: PlatformLog): Promise<WasmLibraryObjectsResult>
 }

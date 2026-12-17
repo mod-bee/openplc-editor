@@ -9,46 +9,11 @@
  * that predicate directly.
  */
 
-import { createStore } from 'zustand/vanilla'
-
 import type { SystemLibrary } from '../../../middleware/shared/ports/library-types'
-import { createAISlice } from '../slices/ai'
-import { createConsoleSlice } from '../slices/console/slice'
-import { createDeviceSlice } from '../slices/device/slice'
-import { createEditorSlice } from '../slices/editor/slice'
-import { createFBDFlowSlice } from '../slices/fbd/slice'
-import { createFileSlice } from '../slices/file/slice'
-import { createHistorySlice } from '../slices/history/slice'
-import { createLadderFlowSlice } from '../slices/ladder/slice'
-import { createLibrarySlice } from '../slices/library/slice'
-import { createModalSlice } from '../slices/modal/slice'
-import { createProjectSlice } from '../slices/project/slice'
-import { createSearchSlice } from '../slices/search/slice'
-import { createSharedSlice } from '../slices/shared/slice'
-import type { SharedRootState } from '../slices/shared/types'
-import { createTabsSlice } from '../slices/tabs/slice'
-import { createVersionControlSlice } from '../slices/version-control/slice'
-import { createWorkspaceSlice } from '../slices/workspace/slice'
+import { createTestStore } from '../testing'
 
 function makeStore() {
-  return createStore<SharedRootState>()((...args) => ({
-    ...createProjectSlice(...args),
-    ...createFileSlice(...args),
-    ...createEditorSlice(...args),
-    ...createTabsSlice(...args),
-    ...createLibrarySlice(...args),
-    ...createWorkspaceSlice(...args),
-    ...createModalSlice(...args),
-    ...createSearchSlice(...args),
-    ...createConsoleSlice(...args),
-    ...createDeviceSlice(...args),
-    ...createFBDFlowSlice(...args),
-    ...createLadderFlowSlice(...args),
-    ...createHistorySlice(...args),
-    ...createVersionControlSlice(...args),
-    ...createAISlice(...args),
-    ...createSharedSlice(...args),
-  }))
+  return createTestStore()
 }
 
 const COUNTER_PINS = [
@@ -123,6 +88,7 @@ function ladderProject(pinnedVersion: string) {
                       // validates against it.
                       id: 'VARIABLE_1',
                       type: 'variable',
+                      position: { x: 200, y: 30 },
                       data: {
                         variant: 'input',
                         variable: { name: '' },

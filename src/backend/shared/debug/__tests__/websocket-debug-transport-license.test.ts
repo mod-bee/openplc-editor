@@ -286,9 +286,9 @@ describe('WebSocketDebugTransport license function codes', () => {
   })
 })
 
-// FC 0x4F on runtime v4: an older runtime answers an unknown code with the text
+// FC 0x65 on runtime v4: an older runtime answers an unknown code with the text
 // ERROR_PROCESSING, which is remembered as "unsupported" for the session.
-describe('WebSocketDebugTransport FC 0x4F', () => {
+describe('WebSocketDebugTransport FC 0x65', () => {
   it('reads an ERROR_PROCESSING answer as a failure, at once', async () => {
     currentResponder = () => ({ success: true, data: 'ERROR_PROCESSING' })
     const transport = await connected()
@@ -309,7 +309,7 @@ describe('WebSocketDebugTransport FC 0x4F', () => {
   })
 
   it('a current runtime is read whole', async () => {
-    currentResponder = () => ({ success: true, data: '4F 7E 11 00 01 40 00 03 00 00 00 03 00 00 00 09 41 42 43' })
+    currentResponder = () => ({ success: true, data: '65 7E 11 00 01 40 00 03 00 00 00 03 00 00 00 09 41 42 43' })
     const transport = await connected()
     expect(await readDebugTextFromChannel(transport, 1, false)).toMatchObject({ success: true, text: 'ABC', cap: 320 })
   })

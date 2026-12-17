@@ -229,10 +229,8 @@ void runtime_plc_cycle();
 // nothing. The runtime packs into it every scan and keeps it for the life of
 // the program.
 //
-// `program_md5` is PROGRAM_MD5 from the generated defines.h — 32 hex characters
-// identifying the program. It is passed in rather than read here because
-// defines.h has no include guard and must reach a translation unit through
-// exactly one path (modbus_config.h), which the glue is not on. The driver uses
+// `program_md5` is PROGRAM_MD5 from the generated program_md5.h — 32 hex
+// characters identifying the program, passed in by the sketch. The driver uses
 // it to tell whether the values it holds belong to the program now running; see
 // Baremetal/openplc_retain.h.
 void runtime_retain_init(const char *program_md5, uint8_t *buffer, uint16_t capacity);
@@ -349,7 +347,7 @@ uint16_t openplc_debug_size(uint8_t arr, uint16_t elem);
 uint16_t openplc_debug_read(uint8_t arr, uint16_t elem, uint8_t* dest);
 uint8_t  openplc_debug_set(uint8_t arr, uint16_t elem, uint8_t forcing, const uint8_t* bytes, uint16_t len);
 
-// One chunk of a STRING / WSTRING at any declared length: the debugger's FC 0x4F
+// One chunk of a STRING / WSTRING at any declared length: the debugger's FC 0x65
 // and OPC-UA. Copies up to `max` code units from code unit `offset` into `data`
 // (STRING bytes, WSTRING little-endian units), never more than `data_cap` bytes,
 // and fills `info`. Returns info->status (OPENPLC_DEBUG_STATUS_*). Mirrors

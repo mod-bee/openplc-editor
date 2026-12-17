@@ -60,7 +60,7 @@ export interface DebuggerPort {
   setVariable(index: number, force: boolean, valueBuffer?: Uint8Array): Promise<DebugSetResult>
 
   /**
-   * A whole STRING / WSTRING value (FC 0x4F, read in chunks). `unsupported` in the
+   * A whole STRING / WSTRING value (FC 0x65, read in chunks). `unsupported` in the
    * result: the target predates it, so the 126-unit window is all there is.
    * Optional: a platform without it keeps the window.
    */

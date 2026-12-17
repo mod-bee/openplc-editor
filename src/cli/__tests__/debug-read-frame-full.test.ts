@@ -177,7 +177,7 @@ function core(target: ReturnType<typeof bareMetalGetList>) {
     getVariablesList: target.getVariablesList,
     setVariable: () => Promise.resolve({ success: true }),
     getMd5Hash: () => Promise.resolve({ success: true, md5: 'abc', targetEndian: 'le' as const }),
-    getVersion: () => Promise.resolve({ success: true, version: '4.2.8' }),
+    getVersion: () => Promise.resolve({ success: true, version: '4.2.9' }),
   }
   return new SessionCore({
     sessionId: 't',

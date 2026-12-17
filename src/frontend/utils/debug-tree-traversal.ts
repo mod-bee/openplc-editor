@@ -7,7 +7,7 @@
  */
 
 import type { SystemLibrary } from '../../middleware/shared/ports/library-types'
-import type { PLCDataType, PLCPou, PLCVariable } from '../../middleware/shared/ports/types'
+import type { DebugEnumMember, PLCDataType, PLCPou, PLCVariable } from '../../middleware/shared/ports/types'
 import type { DebugVariableEntry } from './debug-parser'
 import {
   buildGlobalCompositeKey,
@@ -18,10 +18,12 @@ import {
 import { enumMemberValues, hasNamedValues } from './PLC/enum-named-values'
 import {
   findArrayDataType,
+  findEnumerationMembers,
   findFunctionBlockExternalVariables,
   findFunctionBlockVariables,
   findStructureVariables,
   normalizeTypeString,
+  type PouVariable,
 } from './pou-helpers'
 
 /**
@@ -41,33 +43,30 @@ export function resolveLeafType(projectType: string, debugVar: DebugVariableEntr
 }
 
 /**
- * If `projectType` names an enumerated data type, return its member names
- * indexed by the underlying integer value. Returns undefined for any other
- * type so callers can attach the result unconditionally.
+ * The members of the enumerated type `projectType` names, project or library, with their values. Returns undefined for
+ * any other type, and for an enumeration without members, so callers can attach the result unconditionally.
+ *
+ * A project data type with named values (IEC 61131-3 Ed.3 6.4.4.3) gives each member its declared value; a value
+ * that is not an integer literal is NaN.
  *
  * Exported for testing.
  */
-export function lookupEnumValues(projectType: string, dataTypes: PLCDataType[]): string[] | undefined {
+export function lookupEnumValues(
+  projectType: string,
+  dataTypes: PLCDataType[],
+  systemLibraries: SystemLibrary[],
+): DebugEnumMember[] | undefined {
   const target = projectType.toUpperCase()
-  for (const dt of dataTypes) {
-    if (dt.name.toUpperCase() !== target) continue
-    if (dt.derivation !== 'enumerated') return undefined
-    return dt.values.map((v) => v.description)
+  const dataType = dataTypes.find((entry) => entry.name.toUpperCase() === target)
+  if (dataType?.derivation === 'enumerated' && hasNamedValues(dataType)) {
+    const named = enumMemberValues(dataType).map((member) => ({
+      name: member.name,
+      value: member.value === undefined ? Number.NaN : Number(member.value),
+    }))
+    return named.length > 0 ? named : undefined
   }
-  return undefined
-}
-
-/**
- * If `projectType` names a data type with named values (IEC 61131-3 Ed.3
- * 6.4.4.3), the value of each member, in the order `lookupEnumValues` gives the
- * names. Undefined for an enumeration, whose member values are their positions,
- * and for any other type. A value that is not an integer literal is NaN.
- */
-export function lookupEnumCodes(projectType: string, dataTypes: PLCDataType[]): number[] | undefined {
-  const target = projectType.toUpperCase()
-  const dt = dataTypes.find((entry) => entry.name.toUpperCase() === target)
-  if (dt?.derivation !== 'enumerated' || !hasNamedValues(dt)) return undefined
-  return enumMemberValues(dt).map((member) => (member.value === undefined ? Number.NaN : Number(member.value)))
+  const members = findEnumerationMembers(projectType, dataTypes, systemLibraries)
+  return members !== null && members.length > 0 ? members : undefined
 }
 
 /**
@@ -98,11 +97,10 @@ export interface DebugNodeVisitor<T> {
   /**
    * Called for leaf nodes (base types that have a debug index).
    *
-   * `enumValues` is set when the variable's project type is an enumerated
-   * data type. The wire still carries the underlying INT — consumers map
-   * the integer to `enumValues[i]` for display and reverse-map for force.
-   * `enumCodes` is set for a data type with named values: member i has the
-   * value `enumCodes[i]`, not i.
+   * `enumValues` is set when the variable's type is an enumerated data type
+   * of the project or a library. The wire still carries the integer:
+   * consumers show the member whose `value` equals it and force by a
+   * member's `value`.
    */
   visitLeaf(
     name: string,
@@ -110,8 +108,7 @@ export interface DebugNodeVisitor<T> {
     compositeKey: string,
     typeName: string,
     debugIndex: number | undefined,
-    enumValues?: string[],
-    enumCodes?: number[],
+    enumValues?: DebugEnumMember[],
   ): T
 
   /**
@@ -138,6 +135,8 @@ export interface DebugNodeVisitor<T> {
 interface ArrayTypeData {
   baseType: { definition: 'base-type' | 'user-data-type'; value: string }
   dimensions: Array<{ dimension: string }>
+  /** Inner level of a multi-dimensional array: the array's own key and the subscripts above this level. */
+  outer?: { key: string; subscripts: number[] }
 }
 
 /**
@@ -177,7 +176,76 @@ function parseArrayDimension(dimension: string): [number, number] | null {
 }
 
 /**
- * Traverse a nested node (used recursively for FB fields, struct fields, array elements).
+ * Traverse the fields of a structure type (project or library) into a complex node. `path` holds the upper-case FB
+ * and struct type names already being expanded on this branch, `typeName` included.
+ */
+function traverseStructFields<T>(
+  name: string,
+  fullPath: string,
+  compositeKey: string,
+  typeName: string,
+  structVariables: PouVariable[],
+  context: TraversalContext,
+  visitor: DebugNodeVisitor<T>,
+  path: ReadonlySet<string>,
+): T {
+  const { debugVariables, projectPous, systemLibraries } = context
+  const children: T[] = []
+
+  for (const field of structVariables) {
+    const fieldFullPath = `${fullPath}.${field.name.toUpperCase()}`
+    const fieldCompositeKey = `${compositeKey}.${field.name}`
+
+    if (field.type.definition === 'base-type') {
+      const debugVar = findDebugVariable(debugVariables, fieldFullPath)
+      children.push(
+        visitor.visitLeaf(
+          field.name,
+          fieldFullPath,
+          fieldCompositeKey,
+          field.type.value.toUpperCase(),
+          debugVar?.index,
+        ),
+      )
+    } else if (field.type.definition === 'user-data-type') {
+      const childTypeDef = isFunctionBlock(field.type.value, projectPous, systemLibraries)
+        ? 'derived'
+        : 'user-data-type'
+      children.push(
+        traverseNestedNode(
+          field.name,
+          fieldFullPath,
+          fieldCompositeKey,
+          field.type.value,
+          childTypeDef,
+          context,
+          visitor,
+          path,
+        ),
+      )
+    } else if (field.type.definition === 'array' && field.type.data) {
+      children.push(
+        traverseNestedNode(
+          field.name,
+          fieldFullPath,
+          fieldCompositeKey,
+          'ARRAY',
+          'array',
+          context,
+          visitor,
+          path,
+          field.type.data as ArrayTypeData,
+        ),
+      )
+    }
+  }
+
+  return visitor.visitComplex(name, fullPath, compositeKey, typeName, children)
+}
+
+/**
+ * Traverse a nested node (used recursively for FB fields, struct fields, array elements). `path` holds the upper-case
+ * FB and struct type names already being expanded on this branch; such a type is emitted as a leaf.
  */
 function traverseNestedNode<T>(
   name: string,
@@ -187,15 +255,26 @@ function traverseNestedNode<T>(
   typeDefinition: 'derived' | 'user-data-type' | 'array',
   context: TraversalContext,
   visitor: DebugNodeVisitor<T>,
+  path: ReadonlySet<string>,
   arrayData?: ArrayTypeData,
 ): T {
   const { debugVariables, projectPous, dataTypes, systemLibraries } = context
+
+  if (typeDefinition !== 'array' && path.has(typeName.toUpperCase())) {
+    const debugVar = findDebugVariable(debugVariables, fullPath)
+    return visitor.visitLeaf(name, fullPath, compositeKey, resolveLeafType(typeName, debugVar), debugVar?.index)
+  }
+  const typePath: ReadonlySet<string> = typeDefinition === 'array' ? path : new Set(path).add(typeName.toUpperCase())
 
   if (typeDefinition === 'derived') {
     // Function block type
     const fbVariables = findFunctionBlockVariables(typeName, projectPous, systemLibraries)
 
     if (!fbVariables) {
+      const structVariables = findStructureVariables(typeName, dataTypes, systemLibraries)
+      if (structVariables) {
+        return traverseStructFields(name, fullPath, compositeKey, typeName, structVariables, context, visitor, typePath)
+      }
       // FB definition not found - treat as leaf
       const debugVar = findDebugVariable(debugVariables, fullPath)
       return visitor.visitLeaf(
@@ -204,8 +283,7 @@ function traverseNestedNode<T>(
         compositeKey,
         resolveLeafType(typeName, debugVar),
         debugVar?.index,
-        lookupEnumValues(typeName, dataTypes),
-        lookupEnumCodes(typeName, dataTypes),
+        lookupEnumValues(typeName, dataTypes, systemLibraries),
       )
     }
 
@@ -250,6 +328,7 @@ function traverseNestedNode<T>(
               childTypeDef,
               context,
               visitor,
+              typePath,
             ),
           )
         } else if (fbVar.type.definition === 'array' && fbVar.type.data) {
@@ -262,6 +341,7 @@ function traverseNestedNode<T>(
               'array',
               context,
               visitor,
+              typePath,
               fbVar.type.data as ArrayTypeData,
             ),
           )
@@ -276,7 +356,7 @@ function traverseNestedNode<T>(
     // key, so this node dedups with the same global watched from the program body
     // or any other FB — regardless of how deep this instance is nested.
     for (const ext of findFunctionBlockExternalVariables(typeName, projectPous)) {
-      children.push(traverseVariable(ext, context, visitor))
+      children.push(traverseVariableOnPath(ext, context, visitor, typePath))
     }
 
     return visitor.visitComplex(name, fullPath, compositeKey, typeName, children)
@@ -286,12 +366,22 @@ function traverseNestedNode<T>(
     // as `NAME[i]` like any other array. Without this it collapses to one leaf.
     const arrayDataType = findArrayDataType(typeName, dataTypes)
     if (arrayDataType) {
-      return traverseNestedNode(name, fullPath, compositeKey, typeName, 'array', context, visitor, arrayDataType)
+      return traverseNestedNode(
+        name,
+        fullPath,
+        compositeKey,
+        typeName,
+        'array',
+        context,
+        visitor,
+        typePath,
+        arrayDataType,
+      )
     }
 
     // Structure type — STruC++ emits struct fields as `PARENT.FIELD`
     // (same convention as FB fields), no `.value.` shim.
-    const structVariables = findStructureVariables(typeName, dataTypes)
+    const structVariables = findStructureVariables(typeName, dataTypes, systemLibraries)
 
     if (!structVariables) {
       const debugVar = findDebugVariable(debugVariables, fullPath)
@@ -301,93 +391,68 @@ function traverseNestedNode<T>(
         compositeKey,
         resolveLeafType(typeName, debugVar),
         debugVar?.index,
-        lookupEnumValues(typeName, dataTypes),
-        lookupEnumCodes(typeName, dataTypes),
+        lookupEnumValues(typeName, dataTypes, systemLibraries),
       )
     }
 
+    return traverseStructFields(name, fullPath, compositeKey, typeName, structVariables, context, visitor, typePath)
+  } else if (typeDefinition === 'array' && arrayData) {
+    const dimensions = arrayData.dimensions
+    if (dimensions.length === 0) {
+      return visitor.visitLeaf(name, fullPath, compositeKey, 'ARRAY', undefined)
+    }
+
+    const indices = parseArrayDimension(dimensions[0].dimension)
+    if (!indices) {
+      return visitor.visitLeaf(name, fullPath, compositeKey, 'ARRAY', undefined)
+    }
+
+    const [startIndex, endIndex] = indices
+    const arraySize = endIndex - startIndex + 1
+    const baseType = arrayData.baseType
+    const elementTypeName = baseType.definition === 'base-type' ? baseType.value.toUpperCase() : baseType.value
+    const innerDimensions = dimensions.slice(1)
+    // One level per dimension. STruC++ names an element `GRID[1][2]`; its key is written as ST writes it,
+    // `grid[1,2]`, so a diagram's or the ST view's reference finds it.
+    const arrayKey = arrayData.outer?.key ?? compositeKey
+    const outerSubscripts = arrayData.outer?.subscripts ?? []
+
     const children: T[] = []
 
-    for (const field of structVariables) {
-      const fieldFullPath = `${fullPath}.${field.name.toUpperCase()}`
-      const fieldCompositeKey = `${compositeKey}.${field.name}`
+    for (let i = 0; i < arraySize; i++) {
+      const elementIndex = startIndex + i
+      const subscripts = [...outerSubscripts, elementIndex]
+      const elementFullPath = `${fullPath}[${elementIndex}]`
+      const elementCompositeKey = `${arrayKey}[${subscripts.join(',')}]`
 
-      if (field.type.definition === 'base-type') {
-        const debugVar = findDebugVariable(debugVariables, fieldFullPath)
-        children.push(
-          visitor.visitLeaf(
-            field.name,
-            fieldFullPath,
-            fieldCompositeKey,
-            field.type.value.toUpperCase(),
-            debugVar?.index,
-          ),
-        )
-      } else if (field.type.definition === 'user-data-type') {
-        const childTypeDef = isFunctionBlock(field.type.value, projectPous, systemLibraries)
-          ? 'derived'
-          : 'user-data-type'
+      if (innerDimensions.length > 0) {
         children.push(
           traverseNestedNode(
-            field.name,
-            fieldFullPath,
-            fieldCompositeKey,
-            field.type.value,
-            childTypeDef,
-            context,
-            visitor,
-          ),
-        )
-      } else if (field.type.definition === 'array' && field.type.data) {
-        children.push(
-          traverseNestedNode(
-            field.name,
-            fieldFullPath,
-            fieldCompositeKey,
+            `[${elementIndex}]`,
+            elementFullPath,
+            elementCompositeKey,
             'ARRAY',
             'array',
             context,
             visitor,
-            field.type.data as ArrayTypeData,
+            typePath,
+            {
+              baseType,
+              dimensions: innerDimensions,
+              outer: { key: arrayKey, subscripts },
+            },
           ),
         )
-      }
-    }
-
-    return visitor.visitComplex(name, fullPath, compositeKey, typeName, children)
-  } else if (typeDefinition === 'array' && arrayData) {
-    // Array type — STruC++ emits array elements as `PARENT[iec_idx]` using
-    // IEC-based indexing (the start of the declared range, not 0), one
-    // subscript per dimension: `GRID[1][2]`. The element's key is written as
-    // ST writes it, `grid[1,2]`, so a diagram's reference finds it.
-    const bounds = arrayData.dimensions.map((d) => parseArrayDimension(d.dimension))
-    if (bounds.length === 0 || bounds.some((b) => b === null)) {
-      return visitor.visitLeaf(name, fullPath, compositeKey, 'ARRAY', undefined)
-    }
-    const ranges = bounds as Array<[number, number]>
-    const [startIndex, endIndex] = ranges[0]
-    const baseType = arrayData.baseType
-    const elementTypeName = baseType.definition === 'base-type' ? baseType.value.toUpperCase() : baseType.value
-
-    // Every element, last subscript fastest, as the elements lie in memory.
-    let elements: number[][] = [[]]
-    for (const [start, end] of ranges) {
-      const next: number[][] = []
-      for (const prefix of elements) for (let i = start; i <= end; i++) next.push([...prefix, i])
-      elements = next
-    }
-
-    const children: T[] = []
-
-    for (const element of elements) {
-      const elementLabel = `[${element.join(',')}]`
-      const elementFullPath = `${fullPath}${element.map((i) => `[${i}]`).join('')}`
-      const elementCompositeKey = `${compositeKey}${elementLabel}`
-
-      if (baseType.definition === 'base-type') {
+      } else if (baseType.definition === 'base-type') {
         const debugVar = findDebugVariable(debugVariables, elementFullPath)
         children.push(
-          visitor.visitLeaf(elementLabel, elementFullPath, elementCompositeKey, elementTypeName, debugVar?.index),
+          visitor.visitLeaf(
+            `[${elementIndex}]`,
+            elementFullPath,
+            elementCompositeKey,
+            elementTypeName,
+            debugVar?.index,
+          ),
         )
       } else if (baseType.definition === 'user-data-type') {
         // Array of complex elements — could be FB instances or structs.
@@ -400,13 +465,14 @@ function traverseNestedNode<T>(
           : 'user-data-type'
         children.push(
           traverseNestedNode(
-            elementLabel,
+            `[${elementIndex}]`,
             elementFullPath,
             elementCompositeKey,
             baseType.value,
             childTypeDef,
             context,
             visitor,
+            typePath,
           ),
         )
       }
@@ -423,8 +489,7 @@ function traverseNestedNode<T>(
     compositeKey,
     resolveLeafType(typeName, debugVar),
     debugVar?.index,
-    lookupEnumValues(typeName, dataTypes),
-    lookupEnumCodes(typeName, dataTypes),
+    lookupEnumValues(typeName, dataTypes, systemLibraries),
   )
 }
 
@@ -437,6 +502,18 @@ function traverseNestedNode<T>(
  * @returns The result produced by the visitor
  */
 export function traverseVariable<T>(variable: PLCVariable, context: TraversalContext, visitor: DebugNodeVisitor<T>): T {
+  return traverseVariableOnPath(variable, context, visitor, new Set())
+}
+
+/**
+ * `traverseVariable` below the FB and struct types already being expanded on this branch (`path`, upper case).
+ */
+function traverseVariableOnPath<T>(
+  variable: PLCVariable,
+  context: TraversalContext,
+  visitor: DebugNodeVisitor<T>,
+  path: ReadonlySet<string>,
+): T {
   const { debugVariables, projectPous, pouName, instanceName, systemLibraries } = context
   // A VAR_EXTERNAL reference gets a canonical, POU-independent key so every
   // reference to the same global dedups to one watch displayed as `Config0.<name>`.
@@ -457,7 +534,16 @@ export function traverseVariable<T>(variable: PLCVariable, context: TraversalCon
       debugVar?.index,
     )
   } else if (variable.type.definition === 'derived') {
-    return traverseNestedNode(variable.name, fullPath, compositeKey, variable.type.value, 'derived', context, visitor)
+    return traverseNestedNode(
+      variable.name,
+      fullPath,
+      compositeKey,
+      variable.type.value,
+      'derived',
+      context,
+      visitor,
+      path,
+    )
   } else if (variable.type.definition === 'array') {
     return traverseNestedNode(
       variable.name,
@@ -467,12 +553,22 @@ export function traverseVariable<T>(variable: PLCVariable, context: TraversalCon
       'array',
       context,
       visitor,
+      path,
       variable.type.data as ArrayTypeData,
     )
   } else if (variable.type.definition === 'user-data-type') {
     // Could be FB or struct
     const typeDef = isFunctionBlock(variable.type.value, projectPous, systemLibraries) ? 'derived' : 'user-data-type'
-    return traverseNestedNode(variable.name, fullPath, compositeKey, variable.type.value, typeDef, context, visitor)
+    return traverseNestedNode(
+      variable.name,
+      fullPath,
+      compositeKey,
+      variable.type.value,
+      typeDef,
+      context,
+      visitor,
+      path,
+    )
   }
 
   // Unknown type
@@ -493,5 +589,15 @@ export function traverseNestedType<T>(
   visitor: DebugNodeVisitor<T>,
   arrayData?: ArrayTypeData,
 ): T {
-  return traverseNestedNode(name, basePath, baseCompositeKey, typeName, typeDefinition, context, visitor, arrayData)
+  return traverseNestedNode(
+    name,
+    basePath,
+    baseCompositeKey,
+    typeName,
+    typeDefinition,
+    context,
+    visitor,
+    new Set(),
+    arrayData,
+  )
 }

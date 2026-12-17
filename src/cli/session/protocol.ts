@@ -224,7 +224,7 @@ export const WatchSampleSchema = z.object({
 })
 export type WatchSample = z.infer<typeof WatchSampleSchema>
 
-/** A board's RTOS task statistics (FC 0x4e), as `RtosStats` in the ports. */
+/** A board's RTOS task statistics (FC 0x64), as `RtosStats` in the ports. */
 const RtosStatsSchema = z.object({
   tasks: z.array(
     z.object({

@@ -201,7 +201,7 @@ export class WebSocketDebugTransport implements DebugTransport, DeviceDebugChann
     )
   }
 
-  /** FC 0x4F, one chunk of a STRING / WSTRING value. A runtime that predates it answers ERROR_PROCESSING. */
+  /** FC 0x65, one chunk of a STRING / WSTRING value. A runtime that predates it answers ERROR_PROCESSING. */
   async getTextChunk(request: DebugTextChunkRequest): Promise<DebugTextChunkResult> {
     if (!this.socket) return { success: false, error: 'Not connected to target' }
 

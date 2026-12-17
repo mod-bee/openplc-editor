@@ -44,6 +44,12 @@
  *     the caller reads the file or fetches the URL).
  *   - `libraryAbiErrors` — whether an archive's C++ was built for this
  *     compiler's calling convention.
+ *   - `parse` — the ST parser, for tools that read declarations
+ *     (HMI screens and widget blocks).
+ *   - `walkAST` — walks a compiled unit's annotated AST (the tags
+ *     each HMI screen reads and writes).
+ *   - `functionBlockLineage` — a block's EXTENDS chain across
+ *     library archives (the HMI widget catalogue).
  *
  * Every entry pulls its signature through `typeof import('strucpp')[k]`
  * so adding a parameter on the strucpp side surfaces as a compile
@@ -59,6 +65,9 @@ export interface StrucppRuntime {
   loadStlibFromString: (typeof import('strucpp'))['loadStlibFromString']
   /** Absent from a compiler older than the library calling-convention stamp. */
   libraryAbiErrors?: (typeof import('strucpp'))['libraryAbiErrors']
+  parse: (typeof import('strucpp'))['parse']
+  walkAST: (typeof import('strucpp'))['walkAST']
+  functionBlockLineage: (typeof import('strucpp'))['functionBlockLineage']
 }
 
 let cached: StrucppRuntime | null = null

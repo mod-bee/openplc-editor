@@ -10,7 +10,8 @@
 //       threaded (runtime_rtos_worker_cycle).
 //   service A                          Modbus RTU/TCP, the debugger and
 //       discovery: one task, because they share one frame parser.
-//   service B                          OPC-UA and S7, only when one is built in.
+//   service B                          OPC-UA, S7, the Modbus master and the
+//       board's HMI, only when one is built in.
 //
 // The services reach program memory only through the image lock or a scan
 // lock, and never hold either across I/O. See docs/rtos-mode.md.
@@ -82,10 +83,13 @@ typedef struct {
     plc_rtos_hook_t service_a_begin;
     // One pass of service A (discovery, then Modbus and the debugger). Required.
     plc_rtos_hook_t service_a;
-    // Service B's start-up (OPC-UA, S7), run once A's has finished.
+    // Service B's start-up (OPC-UA, S7, the HMI's panel), run once A's has finished.
     plc_rtos_hook_t service_b_begin;
-    // One pass of service B (OPC-UA, then S7). NULL when neither is built in.
+    // One pass of service B (OPC-UA, S7, the Modbus master, the HMI). NULL when
+    // none is built in.
     plc_rtos_hook_t service_b;
+    // Service B's stack in bytes; 0 for OPENPLC_RTOS_SERVICE_B_STACK.
+    uint32_t service_b_stack;
     // The optional Arduino sketch, run in the fastest IEC task (the first
     // declared, of equal ones) holding no lock: its setup before that task's
     // first scan, once service A has started the network, its loop after each
@@ -114,6 +118,15 @@ void plc_rtos_run_pdu(uint8_t function_code, plc_rtos_hook_t pdu_body);
 // A service answered "busy" (a task's scan did not yield in time): counted per
 // service in the task statistics.
 void plc_rtos_count_busy(void);
+
+// The board HMI's state: held by service B around each HMI pass and by the
+// test-only HMI readout codes, which service A answers. No-ops where both
+// services share one task.
+void plc_rtos_hmi_lock(void);
+void plc_rtos_hmi_unlock(void);
+
+// Free stack, in bytes, of the task that runs service B's pass (the HMI's).
+uint32_t plc_rtos_service_b_stack_free(void);
 
 // ---- The network, bus and serial port locks ----------------------------------
 //
@@ -188,7 +201,7 @@ private:
     PlcRtosHold openplc_hold_service_net(plc_rtos_service_net_lock, plc_rtos_service_net_unlock)
 #endif
 
-// ---- Task statistics (FC 0x4E) -----------------------------------------------
+// ---- Task statistics (FC 0x64) -----------------------------------------------
 //
 // Encoded into `out` (big-endian, versioned) from task `first`, as many tasks as
 // fit; the reply gives the task total, so a reader fetches the rest page by

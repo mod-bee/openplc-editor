@@ -2724,7 +2724,7 @@ extern "C" uint16_t openplc_debug_read(uint8_t arr, uint16_t elem, uint8_t* dest
 }
 
 // strucpp_debug_read_text / _write_text are the full-length string accesses; FC
-// 0x4F, OPC-UA and the bare-metal version that announces them (openplc_version.h)
+// 0x65, OPC-UA and the bare-metal version that announces them (openplc_version.h)
 // depend on them, so older headers are refused here.
 #ifndef STRUCPP_SHIM_HAS_DEBUG_TEXT
 #error "These STruC++ runtime headers lack strucpp_debug_read_text/_write_text (STRUCPP_SHIM_HAS_DEBUG_TEXT): update STruC++"

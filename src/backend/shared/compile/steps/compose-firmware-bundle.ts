@@ -55,8 +55,8 @@ export interface ComposeFirmwareBundleInput {
    *      static file gets overwritten with the user-facing version. */
   /** Libraries the enabled `.stlib` archives carry, each an ordinary
    *  library folder.  `path` is relative to that folder's root and is
-   *  written as-is.  Empty when no enabled library ships resources. */
-  libraryResources: Array<{ name: string; files: Array<{ path: string; content: string; encoding?: 'base64' }> }>
+   *  written as-is.  Absent or empty when no enabled library ships resources. */
+  libraryResources?: Array<{ name: string; files: Array<{ path: string; content: string; encoding?: 'base64' }> }>
   cBlocks: {
     header: string
     code: string | null
@@ -76,6 +76,8 @@ export interface ComposeFirmwareBundleInput {
    *  reaches it. Not in `defines.h`: `openplc.h` includes that inside the
    *  HALs' `extern "C"` blocks, where a C++ header does not compile. */
   libraryHeaders?: readonly string[]
+  /** `program_md5.h` content (`generateProgramMd5Header`). */
+  programMd5H: string
   /** Pre-authored `vpp_config.h` content for arduino-cli targets
    *  whose VPP package declares `vppIo: true` (Arduino Opta, P1AM,
    *  future arduino-toolchain VPPs).  Caller invokes
@@ -106,6 +108,11 @@ export interface ComposeFirmwareBundleInput {
   /** RTOS mode with one thread per IEC task: the bundled STruC++ runtime
    *  headers include `rtos_config.h` first, which defines STRUCPP_THREADED. */
   strucppThreaded?: boolean
+  /** Generated `modbus_master_config.h`, on the same contract: the firmware skeleton
+   *  ships a stub with `MB_MASTER_ENABLED 0`, so the master translation units
+   *  `#include "modbus_master_config.h"` unconditionally and compile to nothing
+   *  on every target that runs no master. */
+  modbusMasterConfigH?: string
   /** Firmware skeleton: the bundled set of base files arduino-cli
    *  needs but the user doesn't see (`Baremetal.ino`, the Arduino
    *  HAL, strucpp runtime headers, simulator HAL adapter).  Each
@@ -115,6 +122,9 @@ export interface ComposeFirmwareBundleInput {
    *  contents should be byte-identical between repos (enforced by
    *  the Shared Surface Sync CI check). */
   firmwareSkeleton: Record<string, string>
+  /** The HMI of a board with a panel (`composeHmiFirmware`): its files by build-folder path, written last. Absent
+   *  without screens, which leaves the firmware with no HMI. */
+  hmiFiles?: Record<string, string>
 }
 
 /**
@@ -178,6 +188,7 @@ const VENDOR_FACING_CONTRACT_HEADERS = ['openplc_retain.h'] as const
  *  - `src/openplc_retain.h`                          — mirrored from `examples/Baremetal/` (vendor-facing contract)
  *  - `src/c_blocks.h`                                — written verbatim from `cBlocks.header`
  *  - `src/defines.h`                                 — written verbatim from `definesH`
+ *  - `src/program_md5.h`                             — written verbatim from `programMd5H`
  *  - `src/<strucpp-emitted-file>`                    — every key from `strucppFiles`
  *  - `src/<strucpp-runtime-header>.hpp`              — from skeleton (strucpp runtime headers)
  *  - other skeleton entries                          — passed through verbatim
@@ -216,14 +227,17 @@ export function composeFirmwareBundle(input: ComposeFirmwareBundleInput): Record
     strucppFiles,
     cBlocks,
     definesH,
+    programMd5H,
     vppConfigH,
     opcuaConfigH,
     s7commConfigH,
+    modbusMasterConfigH,
     rtosConfigH,
     strucppThreaded,
     firmwareSkeleton,
     libraryResources,
     libraryHeaders,
+    hmiFiles,
   } = input
 
   const files: Record<string, BundleFile> = {}
@@ -231,7 +245,7 @@ export function composeFirmwareBundle(input: ComposeFirmwareBundleInput): Record
   // Each folder is written as it stands and named with its own `--library`,
   // which is what makes arduino-cli compile everything under its `src/`.
   // They sit beside the sketch, so a resource cannot shadow a firmware file.
-  for (const library of libraryResources) {
+  for (const library of libraryResources ?? []) {
     const root = `libraries/${library.name}`
     for (const file of library.files) {
       files[`${root}/${file.path}`] = file.encoding === 'base64' ? { base64: file.content } : file.content
@@ -282,9 +296,10 @@ export function composeFirmwareBundle(input: ComposeFirmwareBundleInput): Record
   // defines.h is the authored output of the shared
   // `generateDefinesContent` helper.  Always overwrites — the
   // skeleton ships a stub but this replaces it with the
-  // project-specific content (board defines, PROGRAM_MD5, IO Config,
+  // project-specific content (board defines, IO Config,
   // library toggles).
   files['src/defines.h'] = definesH
+  files['src/program_md5.h'] = programMd5H
 
   // vpp_config.h carries the user's configuration-screen data for
   // arduino-cli VPP boards (currently Arduino Opta; P1AM next).
@@ -335,6 +350,10 @@ export function composeFirmwareBundle(input: ComposeFirmwareBundleInput): Record
     }
   }
 
+  if (modbusMasterConfigH !== undefined) {
+    files['src/modbus_master_config.h'] = modbusMasterConfigH
+  }
+
   // OpenPLCUserLib.h stub — Baremetal.ino unconditionally
   // `#include <OpenPLCUserLib.h>` to trigger arduino-cli's
   // library-discovery for the strucpp pipeline.  The strucpp `.cpp`
@@ -353,6 +372,8 @@ export function composeFirmwareBundle(input: ComposeFirmwareBundleInput): Record
     ...[...new Set(libraryHeaders ?? [])].sort().map((header) => `#include <${header}>`),
     '',
   ].join('\n')
+
+  if (hmiFiles) Object.assign(files, hmiFiles)
 
   return files
 }
